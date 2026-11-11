@@ -542,6 +542,31 @@ export function detectSubagentError(messages: Message[]): ErrorInfo {
 	return { hasError: false };
 }
 
+/**
+ * Pick the error a finished child should report.
+ * A length stop is terminal even when an earlier tool read failed: the model
+ * already continued past that read, and the missing answer is the truncation.
+ */
+export function chooseSettlementError(input: {
+	messages: Message[];
+	validatedStructuredOutput?: boolean;
+}): { exitCode: number; error: string } | undefined {
+	const hidden = detectSubagentError(input.messages);
+	const stopReason = getTerminalAssistantStopReason(input.messages);
+	if (!input.validatedStructuredOutput && stopReason === "length") {
+		return { exitCode: 1, error: TRUNCATED_RESPONSE_ERROR };
+	}
+	if (!hidden.hasError) return undefined;
+	const exitCode = hidden.exitCode ?? 1;
+	const errorType = hidden.errorType || "tool";
+	return {
+		exitCode,
+		error: hidden.details
+			? `${errorType} failed (exit ${exitCode}): ${hidden.details}`
+			: `${errorType} failed with exit code ${exitCode}`,
+	};
+}
+
 export function extractToolArgsPreview(args: Record<string, unknown>): string {
 	const stringifyPreviewValue = (value: unknown): string | undefined => {
 		if (typeof value === "string" && value.trim().length > 0) return sanitizeDisplayText(value);

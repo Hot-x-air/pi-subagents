@@ -38,10 +38,10 @@ import {
 import {
 	getFinalOutput,
 	findLatestSessionFile,
+	chooseSettlementError,
 	detectSubagentError,
 	hasEmptyTerminalAssistantResponse,
 	formatEmptyTerminalAssistantResponseError,
-	getTerminalAssistantStopReason,
 	TRUNCATED_RESPONSE_ERROR,
 	extractToolArgsPreview,
 	assistantMessageError,
@@ -1597,17 +1597,16 @@ async function runSingleAttempt(
 		const terminalEmptyAfterUsefulWork = !validatedStructuredOutput
 			&& hasEmptyTerminalAssistantResponse(messages)
 			&& (progress.toolCount > 0 || Boolean(finalText?.trim()));
-		if ((missingOutput || terminalEmptyAfterUsefulWork) && (!errInfo.hasError || hasEmptyTerminalAssistantResponse(messages))) {
+		const settlement = chooseSettlementError({ messages, validatedStructuredOutput });
+		if (settlement?.error === TRUNCATED_RESPONSE_ERROR) {
+			result.exitCode = settlement.exitCode;
+			result.error = settlement.error;
+		} else if ((missingOutput || terminalEmptyAfterUsefulWork) && (!errInfo.hasError || hasEmptyTerminalAssistantResponse(messages))) {
 			result.exitCode = 1;
 			result.error = formatEmptyTerminalAssistantResponseError(messages);
-		} else if (errInfo.hasError) {
-			result.exitCode = errInfo.exitCode ?? 1;
-			result.error = errInfo.details
-				? `${errInfo.errorType} failed (exit ${errInfo.exitCode}): ${errInfo.details}`
-				: `${errInfo.errorType} failed with exit code ${errInfo.exitCode}`;
-		} else if (!validatedStructuredOutput && getTerminalAssistantStopReason(messages) === "length") {
-			result.exitCode = 1;
-			result.error = TRUNCATED_RESPONSE_ERROR;
+		} else if (settlement) {
+			result.exitCode = settlement.exitCode;
+			result.error = settlement.error;
 		}
 	}
 
