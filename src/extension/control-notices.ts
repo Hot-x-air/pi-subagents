@@ -1,5 +1,6 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { controlNotificationKey, formatControlNoticeMessage } from "../runs/shared/subagent-control.ts";
+import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { ownerSessionIds } from "../runs/shared/run-ownership.ts";
+import { controlNotificationKey, DEFAULT_RUNTIME_NOTICE_AFTER_MS, formatControlNoticeMessage } from "../runs/shared/subagent-control.ts";
 import type { ControlEvent, SubagentState } from "../shared/types.ts";
 
 export const SUBAGENT_CONTROL_MESSAGE_TYPE = "subagent_control_notice";
@@ -41,8 +42,9 @@ export function handleSubagentControlNotice(input: {
 	visibleControlNotices: Set<string>;
 	details: SubagentControlMessageDetails;
 }): void {
-	if (!input.details?.event || input.details.event.type === "active_long_running") return;
-	if (input.details.noticeDeferred) return;
+	const event = input.details?.event;
+	if (!event || input.details.noticeDeferred) return;
+	if (event.type === "active_long_running") return;
 	if (input.details.source === "foreground") {
 		// A foreground tool blocks Pi from displaying this message. The run can
 		// finish before Pi flushes it, and queued messages cannot be withdrawn.
@@ -50,4 +52,53 @@ export function handleSubagentControlNotice(input: {
 		return;
 	}
 	deliverControlNotice(input);
+}
+
+export const RUNTIME_NOTICE_RECEIPT_TYPE = "subagent-runtime-notice-receipt";
+
+export function createRuntimeNoticeDelivery(
+	pi: Pick<ExtensionAPI, "appendEntry" | "sendMessage">,
+	state: Pick<SubagentState, "asyncJobs" | "currentSessionId">,
+	intervalMs = DEFAULT_RUNTIME_NOTICE_AFTER_MS,
+) {
+	let lastNoticeAt: number | undefined;
+	return {
+		restore(entries: readonly SessionEntry[]) {
+			lastNoticeAt = undefined;
+			for (const entry of entries) {
+				if (entry.type !== "custom" || entry.customType !== RUNTIME_NOTICE_RECEIPT_TYPE) continue;
+				const notice = entry.data as { sessionId: string; sentAt: number } | undefined;
+				if (notice?.sessionId === state.currentSessionId && Number.isFinite(notice.sentAt)) {
+					lastNoticeAt = Math.max(lastNoticeAt ?? notice.sentAt, notice.sentAt);
+				}
+			}
+		},
+		deliver(now: number) {
+			const sessionId = state.currentSessionId;
+			if (!sessionId || (lastNoticeAt !== undefined && now - lastNoticeAt < intervalMs)) return;
+			const owners = ownerSessionIds(sessionId);
+			const children: string[] = [];
+			for (const job of state.asyncJobs.values()) {
+				if (job.status !== "running" || !owners.has(job.sessionId)) continue;
+				for (const [index, step] of (job.steps ?? []).entries()) {
+					if (step.status !== "running" || step.activityState === "needs_attention" || step.runtimeNoticeEligible !== true) continue;
+					children.push(`- ${step.agent} (run ${job.asyncId}, step ${(step.index ?? index) + 1})`);
+				}
+			}
+			if (!children.length) return;
+			lastNoticeAt = now;
+			try {
+				// Record the cooldown before Pi queues the waking message, which may not persist before a reload.
+				pi.appendEntry(RUNTIME_NOTICE_RECEIPT_TYPE, { sessionId, sentAt: now });
+				pi.sendMessage({
+					customType: SUBAGENT_CONTROL_MESSAGE_TYPE,
+					content: [`Still running: ${children.length} background ${children.length === 1 ? "child" : "children"}`, ...children, "Check subagent status before intervening."].join("\n"),
+					display: true,
+					details: { runtimeNotice: { childCount: children.length } },
+				}, { triggerTurn: true });
+			} catch (error) {
+				console.error("Failed to deliver subagent runtime notice:", error);
+			}
+		},
+	};
 }

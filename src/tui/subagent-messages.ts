@@ -96,7 +96,12 @@ function supervisorRequestHeadline(details: unknown): Headline {
 }
 
 function controlNoticeHeadline(details: unknown): Headline {
-	const event = isRecord(details) ? details.event : undefined;
+	if (!isRecord(details)) return ["subagent notice"];
+	const { event, runtimeNotice } = details;
+	if (isRecord(runtimeNotice) && typeof runtimeNotice.childCount === "number") {
+		const count = runtimeNotice.childCount;
+		return [`${count} background ${count === 1 ? "child still running" : "children still running"}`];
+	}
 	if (!isRecord(event) || typeof event.agent !== "string" || typeof event.type !== "string") return ["subagent notice"];
 	if (event.type === "needs_attention") return [`${event.agent} `, { status: "needs attention" }];
 	return [`${event.agent} ${event.type.replaceAll("_", " ")}`];

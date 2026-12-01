@@ -109,6 +109,7 @@ interface AsyncStatusPayload {
 		structured?: boolean;
 		skills?: string[];
 		activityState?: string;
+		runtimeNoticeEligible?: true;
 		currentTool?: string;
 		status?: string;
 		exitCode?: number;

@@ -85,6 +85,7 @@ describe("subagent messages in the main chat", () => {
 		const rows: Array<[string, unknown, string, string]> = [
 			["subagent_control_notice", { event: { type: "needs_attention", agent: "worker", runId: "run-1", message: "stuck", ts: 1 } }, "worker needs attention", "<customMessageText>worker </customMessageText><warning>needs attention</warning>"],
 			["subagent_control_notice", { event: { type: "active_long_running", agent: "worker", runId: "run-1", message: "slow", ts: 1 } }, "worker active long running", "<customMessageText>worker active long running</customMessageText>"],
+			["subagent_control_notice", { runtimeNotice: { childCount: 12 } }, "12 background children still running", "<customMessageText>12 background children still running</customMessageText>"],
 			["subagent_control_notice", {}, "subagent notice", "<customMessageText>subagent notice</customMessageText>"],
 			["subagent_steering_notice", { type: "subagent.steering.notice", ts: 1, runId: "run-1", requestId: "steer-1", state: "failed", message: "child exited" }, "steering for run run-1 failed", "<customMessageText>steering for run run-1 </customMessageText><error>failed</error>"],
 			["subagent_steering_notice", { type: "subagent.steering.notice", ts: 1, runId: "run-1", requestId: "steer-1", state: "partial", message: "one child missed it" }, "steering for run run-1 partial", "<customMessageText>steering for run run-1 </customMessageText><error>partial</error>"],

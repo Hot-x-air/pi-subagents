@@ -2027,7 +2027,7 @@ syncBuiltinESMExports();
 				steps: [{ agent: "typed", status: "running" }],
 			}, null, 2));
 			writeRunFanoutBudgetDescriptor(asyncDir, budget);
-			const executor = makeAsyncExecutor(discoverAgents(tempDir, "project").agents);
+			const executor = makeAsyncExecutor(discoverAgents(tempDir, "project").agents, { timeoutMs: 7_200_000 });
 			const ctx = makeMinimalCtx(tempDir);
 
 			const admitted = await executor.execute(
@@ -2042,6 +2042,7 @@ syncBuiltinESMExports();
 			const requests = readPendingChainAppendRequests(asyncDir);
 			assert.equal(requests.length, 1);
 			assert.deepEqual(requests[0]?.steps[0]?.structuredOutputSchema, schema);
+			assert.equal(requests[0]?.steps[0]?.timeoutMs, 7_200_000);
 			assert.deepEqual(getRunFanoutBudgetSnapshot(budget), { used: 1, limit: 8, remaining: 7 });
 
 			for (const report of ["on", "off"] as const) {

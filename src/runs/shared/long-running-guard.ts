@@ -1,4 +1,5 @@
 import type { ResolvedControlConfig } from "../../shared/types.ts";
+import { DEFAULT_RUNTIME_NOTICE_AFTER_MS } from "./subagent-control.ts";
 
 interface LongRunningNoticeMetrics {
 	startedAt: number;
@@ -203,7 +204,7 @@ export function nextLongRunningTrigger(
 	config: ResolvedControlConfig,
 	metrics: LongRunningNoticeMetrics,
 ): LongRunningTriggerReason | undefined {
-	if (metrics.now - metrics.startedAt >= config.activeNoticeAfterMs) return "time_threshold";
+	if (metrics.now - metrics.startedAt >= (config.runtimeNoticeAfterMs ?? DEFAULT_RUNTIME_NOTICE_AFTER_MS)) return "time_threshold";
 	if (config.activeNoticeAfterTurns !== undefined && metrics.turns >= config.activeNoticeAfterTurns) return "turn_threshold";
 	if (config.activeNoticeAfterTokens !== undefined && metrics.tokens >= config.activeNoticeAfterTokens) return "token_threshold";
 	return undefined;

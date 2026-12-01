@@ -56,6 +56,8 @@ interface AsyncJobTrackerOptions {
 	supervisorRequestState?: (event: ControlEvent) => "pending" | "resolved" | "unknown";
 	/** Called whenever the tracked jobs changed enough to re-render the widget. */
 	onJobsChanged?: () => void;
+	/** Runtime notices need one snapshot taken after every tracked job has refreshed. */
+	onRuntimeNoticeSweep?: (now: number) => void;
 }
 
 const CONTROL_EVENT_READ_CHUNK_BYTES = 64 * 1024;
@@ -741,6 +743,7 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 					if (refreshJob(job)) widgetChanged = true;
 				}
 				if (widgetChanged) rerenderLastWidget();
+				if (runningJobIds.size > 0) options.onRuntimeNoticeSweep?.(Date.now());
 			}
 			if (runningJobIds.size > 0 && now >= nextWidgetAnimationAt) {
 				nextWidgetAnimationAt = now + WIDGET_ANIMATION_INTERVAL_MS;

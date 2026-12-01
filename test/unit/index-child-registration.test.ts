@@ -858,6 +858,60 @@ describe("subagent extension child mode", () => {
 		execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env: parentToolEnv(), stdio: "pipe" });
 	});
 
+	it("coalesces 12 long-running children across runs into one owner-session notice per interval", () => {
+		const script = String.raw`
+			import assert from "node:assert/strict";
+			import * as fs from "node:fs";
+			import * as path from "node:path";
+			import registerSubagentExtension from "./index.ts";
+			import { createEventBus } from "./test/support/helpers.ts";
+			import { DIRS } from "./src/shared/types.ts";
+			const handlers = new Map();
+			const sent = [];
+			const events = createEventBus();
+			const pi = new Proxy({
+				events,
+				on(channel, handler) { handlers.set(channel, [...(handlers.get(channel) ?? []), handler]); },
+				sendMessage(message, options) { if (message.customType === "subagent_control_notice") sent.push({ message, options }); },
+			}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
+			const sessionId = "runtime-notice-owner";
+			const ctx = {
+				cwd: process.cwd(), hasUI: false, isIdle: () => false,
+				ui: { setWidget() {} },
+				sessionManager: { getSessionId: () => sessionId, getSessionFile: () => null, getEntries: () => [] },
+				modelRegistry: { getAvailable: () => [] },
+			};
+			registerSubagentExtension(pi);
+			for (const handler of handlers.get("session_start")) await handler({ reason: "startup" }, ctx);
+			const now = Date.now();
+			for (const [runId, owner, count] of [["notice-first", sessionId, 6], ["notice-second", sessionId, 6], ["notice-other", "other-owner", 1]]) {
+				const asyncDir = path.join(DIRS.async, runId);
+				fs.mkdirSync(asyncDir, { recursive: true });
+				const steps = Array.from({ length: count }, (_, index) => ({
+					agent: runId + "-child-" + (index + 1), status: "running", activityState: "active_long_running", runtimeNoticeEligible: true,
+				}));
+				fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({ runId, sessionId: owner, mode: "parallel", state: "running", startedAt: now - 3_600_000, lastUpdate: now, pid: process.pid, steps }));
+				fs.writeFileSync(path.join(asyncDir, "events.jsonl"), steps.map(({ agent }, index) => JSON.stringify({
+					type: "subagent.control", channels: ["event"], event: { type: "active_long_running", to: "active_long_running", reason: "time_threshold", runId, agent, index, ts: now, message: "Still working" },
+				})).join("\n") + "\n");
+				events.emit("subagent:async-started", { id: runId, sessionId: owner, asyncDir, mode: "parallel", pid: process.pid });
+			}
+			try {
+				// Wait through two tracker sweeps; neither individual events nor the second sweep may wake again.
+				await new Promise((resolve) => setTimeout(resolve, 11_000));
+				assert.equal(sent.length, 1, "12 children must not cause 12 notices");
+				assert.deepEqual(sent[0].options, { triggerTurn: true });
+				for (const runId of ["notice-first", "notice-second"]) for (let index = 1; index <= 6; index++) {
+					assert.ok(sent[0].message.content.includes(runId + "-child-" + index));
+				}
+				assert.doesNotMatch(sent[0].message.content, /notice-other/);
+			} finally {
+				for (const handler of handlers.get("session_shutdown")) await handler({ reason: "quit" });
+			}
+		`;
+		execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env: parentToolEnv(), stdio: "pipe" });
+	});
+
 	it("registers pi-web liveness for the current session and releases it on shutdown", () => {
 		const script = String.raw`
 			import registerSubagentExtension from "./index.ts";

@@ -3612,7 +3612,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 			controlConfig: {
 				enabled: true,
 				needsAttentionAfterMs: 999_999,
-				activeNoticeAfterMs: 200,
+				runtimeNoticeAfterMs: 200,
 				activeNoticeAfterTurns: 999_999,
 				activeNoticeAfterTokens: 999_999,
 				notifyOn: ["active_long_running"],

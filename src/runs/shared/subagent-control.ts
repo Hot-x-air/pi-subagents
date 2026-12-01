@@ -13,12 +13,14 @@ import { previewDisplayText } from "../../shared/display-text.ts";
 const CONTROL_EVENT_TYPES: ControlEventType[] = ["active_long_running", "needs_attention"];
 const CONTROL_NOTIFICATION_CHANNELS: ControlNotificationChannel[] = ["event", "async", "intercom"];
 const DEFAULT_NOTIFY_ON: ControlEventType[] = ["active_long_running", "needs_attention"];
+export const DEFAULT_RUNTIME_NOTICE_AFTER_MS = 3_600_000;
 
 export const DEFAULT_CONTROL_CONFIG: ResolvedControlConfig = {
 	enabled: true,
 	needsAttentionAfterMs: 60_000,
 	needsAttentionAfterMsIsExplicit: false,
 	activeNoticeAfterMs: 240_000,
+	runtimeNoticeAfterMs: DEFAULT_RUNTIME_NOTICE_AFTER_MS,
 	failedToolAttemptsBeforeAttention: 3,
 	notifyOn: DEFAULT_NOTIFY_ON,
 	notifyChannels: CONTROL_NOTIFICATION_CHANNELS,
@@ -54,6 +56,9 @@ export function resolveControlConfig(
 	const activeNoticeAfterMs = parsePositiveInt(override?.activeNoticeAfterMs)
 		?? parsePositiveInt(globalConfig?.activeNoticeAfterMs)
 		?? DEFAULT_CONTROL_CONFIG.activeNoticeAfterMs;
+	const runtimeNoticeAfterMs = parsePositiveInt(override?.runtimeNoticeAfterMs)
+		?? parsePositiveInt(globalConfig?.runtimeNoticeAfterMs)
+		?? DEFAULT_RUNTIME_NOTICE_AFTER_MS;
 	const activeNoticeAfterTurns = parsePositiveInt(override?.activeNoticeAfterTurns)
 		?? parsePositiveInt(globalConfig?.activeNoticeAfterTurns);
 	const activeNoticeAfterTokens = parsePositiveInt(override?.activeNoticeAfterTokens)
@@ -72,6 +77,7 @@ export function resolveControlConfig(
 		needsAttentionAfterMs,
 		needsAttentionAfterMsIsExplicit,
 		activeNoticeAfterMs,
+		runtimeNoticeAfterMs,
 		activeNoticeAfterTurns,
 		activeNoticeAfterTokens,
 		failedToolAttemptsBeforeAttention,

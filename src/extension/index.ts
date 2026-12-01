@@ -28,6 +28,7 @@ import { createSubagentParamsSchema } from "./schemas.ts";
 import { resolveDisabledFeatureSurface } from "../shared/disabled-features.ts";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import { createAsyncJobTracker } from "../runs/background/async-job-tracker.ts";
+import { resolveControlConfig } from "../runs/shared/subagent-control.ts";
 import { getActiveAsyncCapacitySnapshot, resolveAbandonedSlotReleaseAfterMs, resolveMaxActiveAsyncRunsPerSession } from "../runs/background/active-async-capacity.ts";
 import { cleanupResultIndexes, missionObserverResultCandidateFiles, resultFilePath } from "../runs/background/result-files.ts";
 import { ASYNC_RETENTION_DELAY_MS, cleanupAsyncRetention } from "../runs/background/async-retention.ts";
@@ -94,6 +95,7 @@ import {
 	resolveMaxSubagentSpawnsPerSession,
 } from "../shared/types.ts";
 import {
+	createRuntimeNoticeDelivery,
 	handleSubagentControlNotice,
 	type SubagentControlMessageDetails,
 } from "./control-notices.ts";
@@ -348,6 +350,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	// Every notice that wakes the parent goes through parentWake; the watchdog wakes only inside a run.
 	const parentWake = createParentWake(pi);
 	const wakingPi = { events: pi.events, sendMessage: parentWake.sendMessage, isHeld: parentWake.isHeld, on: pi.on, appendEntry: (customType: string, data?: unknown) => pi.appendEntry(customType, data) };
+	const runtimeNoticeDelivery = createRuntimeNoticeDelivery(wakingPi, state, resolveControlConfig(config.control).runtimeNoticeAfterMs);
 	const supervisorChannel = createNativeSupervisorChannel(pi, state, {
 		// Owner states are created only by scheduled execution, which loads the executor first.
 		getCurrentOwnerStates: () => executor?.getCurrentSupervisorOwnerStates() ?? [],
@@ -485,6 +488,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		deliveryOwnerId: resultDeliveryOwnership.deliveryOwnerId,
 		supervisorRequestState: supervisorChannel.getSupervisorRequestState,
 		onJobsChanged: programStatus.sync,
+		onRuntimeNoticeSweep: runtimeNoticeDelivery.deliver,
 	});
 	const resultWatcher = createResultWatcher(
 		pi,
@@ -1037,7 +1041,9 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		scheduledRunManager.bindSession(ctx);
 		logSlowPhase(state, "scheduled-runs", phaseStartedAt);
 		phaseStartedAt = Date.now();
-		restoreSlashFinalSnapshots(ctx.sessionManager.getEntries());
+		const entries = ctx.sessionManager.getEntries();
+		restoreSlashFinalSnapshots(entries);
+		runtimeNoticeDelivery.restore(entries);
 		logSlowPhase(state, "slash-snapshots", phaseStartedAt);
 		phaseStartedAt = Date.now();
 		waitSubscriptionManager.restore();

@@ -131,6 +131,7 @@ describe("subagent control attention state", () => {
 		const defaults = resolveControlConfig();
 
 		assert.equal(defaults.activeNoticeAfterMs, 240_000);
+		assert.equal(defaults.runtimeNoticeAfterMs, 3_600_000);
 		assert.equal(defaults.activeNoticeAfterTurns, undefined);
 		assert.equal(defaults.activeNoticeAfterTokens, undefined);
 		assert.equal(nextLongRunningTrigger(defaults, {
@@ -141,10 +142,19 @@ describe("subagent control attention state", () => {
 		}), undefined);
 		assert.equal(nextLongRunningTrigger(defaults, {
 			startedAt: 0,
-			now: 240_000,
+			now: 3_600_000,
 			turns: 1,
 			tokens: 1,
 		}), "time_threshold");
+	});
+
+	it("separates the elapsed runtime threshold from the open-tool threshold", () => {
+		const config = resolveControlConfig({ activeNoticeAfterMs: 1_200_000, runtimeNoticeAfterMs: 3_600_000 });
+		assert.equal(shouldEmitOpenToolAttention({ config, currentTool: "bash", currentToolStartedAt: 0, now: 1_200_000 }), true);
+		assert.equal(nextLongRunningTrigger(config, { startedAt: 0, now: 3_599_999, turns: 0, tokens: 0 }), undefined);
+		assert.equal(nextLongRunningTrigger(config, { startedAt: 0, now: 3_600_000, turns: 0, tokens: 0 }), "time_threshold");
+		assert.equal(resolveControlConfig({ runtimeNoticeAfterMs: 1_800_000 }).runtimeNoticeAfterMs, 1_800_000);
+		assert.equal(resolveControlConfig({ runtimeNoticeAfterMs: 0 }).runtimeNoticeAfterMs, 3_600_000);
 	});
 
 	it("scales the default idle threshold for higher thinking levels", () => {
