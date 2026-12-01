@@ -1211,8 +1211,8 @@ setTimeout(() => process.exit(90), 15000).unref();
 		for (const row of attention) assert.doesNotMatch(row.noticeText, /"action":"command\.(status|yield|cancel)"/);
 	});
 
-	it("background runners publish runtime notice eligibility at runtimeNoticeAfterMs", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
-		const id = `async-elapsed-notice-${Date.now().toString(36)}`;
+	for (const channel of ["event", "async", "intercom"] as const) it(`background runners publish runtime notice eligibility for the ${channel} channel at runtimeNoticeAfterMs`, { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const id = `async-elapsed-notice-${channel}-${Date.now().toString(36)}`;
 		const eventsPath = path.join(ASYNC_DIR, id, "events.jsonl");
 		const release = path.join(tempDir, "release-elapsed-notice");
 		const runtimeNoticeAfterMs = 2_000;
@@ -1225,7 +1225,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
 			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
 			shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
-			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 100, activeNoticeAfterTurns: 1, runtimeNoticeAfterMs, failedToolAttemptsBeforeAttention: 3, notifyOn: ["active_long_running"], notifyChannels: ["event", "async"] },
+			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 100, activeNoticeAfterTurns: 1, runtimeNoticeAfterMs, failedToolAttemptsBeforeAttention: 3, notifyOn: ["active_long_running"], notifyChannels: [channel] },
 		});
 
 		try {
@@ -1236,8 +1236,12 @@ setTimeout(() => process.exit(90), 15000).unref();
 		assert.equal((await readAsyncPayload(id)).success, true);
 		const notices = fs.readFileSync(eventsPath, "utf-8").trimEnd().split("\n").map((line) => JSON.parse(line))
 			.filter((row) => row.type === "subagent.control" && row.event.type === "active_long_running");
-		assert.deepEqual(notices.map((row) => row.event.reason), ["turn_threshold", "time_threshold"]);
-		assert.ok(notices[1].event.elapsedMs >= runtimeNoticeAfterMs);
+		if (channel === "intercom") {
+			assert.deepEqual(notices, [], "the session summary does not add per-child intercom events");
+		} else {
+			assert.deepEqual(notices.map((row) => row.event.reason), ["turn_threshold", "time_threshold"]);
+			assert.ok(notices[1].event.elapsedMs >= runtimeNoticeAfterMs);
+		}
 	});
 
 	it("background runs emit active-long-running control events from child turns", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {

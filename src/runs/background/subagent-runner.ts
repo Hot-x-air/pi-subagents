@@ -2858,7 +2858,7 @@ export async function runSubagent(
 			currentPath: step.currentPath,
 			elapsedMs: now - startedAt,
 		}));
-		if (elapsed && shouldNotifyControlEvent(controlConfig, event) && controlConfig.notifyChannels.includes("event")) {
+		if (elapsed && shouldNotifyControlEvent(controlConfig, event) && controlConfig.notifyChannels.length > 0) {
 			step.runtimeNoticeEligible = true;
 		}
 		appendControlEvent(event);

@@ -464,15 +464,15 @@ Optional hard per-tool-call deadline in milliseconds. When configured, a child t
 
 Without a configured value, Pi still applies a five-minute hard timeout to known-fast built-in tools: `read`, `grep`, `find`, `ls`, `edit`, `write`, and `structured_output`. Long-running tools such as `bash`, custom tools, and MCP tools do not get a hard default. They get the normal open-tool attention notice after `activeNoticeAfterMs` and remain bounded by the run-level deadline.
 
+The tool timer tracks each active `toolCallId` separately and never extends the run-level deadline: when the remaining run budget is shorter, the ordinary run-level timeout wins. `contact_supervisor`, `intercom`, and `bg_wait` are exempt because their legitimate purpose can be to wait for a human, supervisor, or background run. Use hard tool timeouts only for wedge protection; an elapsed timeout is not a mutation-safe boundary. Configured values must be positive integers no greater than `2147483647`; invalid or out-of-range values are rejected with a visible error rather than silently ignored.
+
 ## `control.runtimeNoticeAfterMs`
 
 ```json
 { "control": { "runtimeNoticeAfterMs": 3600000 } }
 ```
 
-By default, a background child that is still working after one hour can be included in an elapsed-runtime notice. The owning session receives at most one notice per configured interval, listing all eligible children that are still running. This requires `active_long_running` on the `event` channel; turn and token signals remain status-only. `control.activeNoticeAfterMs` still controls open-tool attention, independently of elapsed runtime.
-
-The tool timer tracks each active `toolCallId` separately and never extends the run-level deadline: when the remaining run budget is shorter, the ordinary run-level timeout wins. `contact_supervisor`, `intercom`, and `bg_wait` are exempt because their legitimate purpose can be to wait for a human, supervisor, or background run. Use hard tool timeouts only for wedge protection; an elapsed timeout is not a mutation-safe boundary. Configured values must be positive integers no greater than `2147483647`; invalid or out-of-range values are rejected with a visible error rather than silently ignored.
+By default, a background child that is still working after one hour can be included in an elapsed-runtime notice. The owning session receives at most one notice per configured interval, listing all eligible children that are still running. A child is eligible when `control.notifyOn` includes `active_long_running` and `control.notifyChannels` is not empty. Any of `event`, `async` or `intercom` can enable the same owning-session summary. Turn and token signals remain status-only. `control.activeNoticeAfterMs` still controls open-tool attention, independently of elapsed runtime.
 
 ## `checkpointBeforeDeadlineMs`
 
