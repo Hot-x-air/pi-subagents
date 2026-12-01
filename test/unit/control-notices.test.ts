@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { handleSubagentControlNotice } from "../../src/extension/control-notices.ts";
+import { createRuntimeNoticeDelivery, handleSubagentControlNotice, RUNTIME_NOTICE_RECEIPT_TYPE } from "../../src/extension/control-notices.ts";
 import type { ControlEvent, SubagentState } from "../../src/shared/types.ts";
 
 function makeState(): SubagentState {
@@ -62,19 +62,42 @@ describe("subagent control notice delivery", () => {
 		assert.deepEqual(recorder.sent[0]?.options, { triggerTurn: true });
 	});
 
-	it("delivers elapsed async notices once per emission while keeping turn and token notices status-only", () => {
+	it("does not deliver individual elapsed, turn or token events to chat", () => {
 		const recorder = makeRecorder();
 		const input = { pi: recorder.pi, state: makeState(), visibleControlNotices: new Set<string>() };
-		const event = needsAttentionEvent({ type: "active_long_running", to: "active_long_running", reason: "time_threshold", message: "worker is still active" });
-		for (const candidate of [event, event, { ...event, ts: 2 }, { ...event, reason: "turn_threshold" as const }, { ...event, reason: "token_threshold" as const }]) {
-			handleSubagentControlNotice({ ...input, details: { source: "async", event: candidate } });
+		for (const reason of ["time_threshold", "turn_threshold", "token_threshold"] as const) {
+			const event = needsAttentionEvent({ type: "active_long_running", to: "active_long_running", reason });
+			handleSubagentControlNotice({ ...input, details: { source: "async", event } });
 		}
+		assert.deepEqual(recorder.sent, []);
+	});
 
+	it("restores the session interval and lists only currently eligible children on the next sweep", () => {
+		const recorder = makeRecorder();
+		const state = makeState();
+		state.currentSessionId = "owner";
+		state.asyncJobs.set("run-1", { asyncId: "run-1", asyncDir: "/tmp/run-1", status: "running", sessionId: "owner", steps: [
+			{ agent: "still-working", status: "running", runtimeNoticeEligible: true },
+			{ agent: "has-finished", status: "complete", runtimeNoticeEligible: true },
+			{ agent: "already-needs-attention", status: "running", activityState: "needs_attention", runtimeNoticeEligible: true },
+			{ agent: "below-threshold", status: "running", activityState: "active_long_running" },
+		] });
+		const receipts: unknown[] = [];
+		const delivery = createRuntimeNoticeDelivery({ ...recorder.pi, appendEntry: (type, data) => { receipts.push({ type, data }); } }, state, 2_000);
+		delivery.restore([
+			{ type: "custom", id: "notice", parentId: null, timestamp: new Date(1_000).toISOString(), customType: RUNTIME_NOTICE_RECEIPT_TYPE,
+				data: { sessionId: "owner", sentAt: 1_000 } },
+		]);
+		delivery.deliver(2_999);
+		assert.equal(recorder.sent.length, 0);
+		delivery.deliver(3_000);
+		delivery.deliver(4_999);
+		assert.equal(recorder.sent.length, 1);
+		assert.match((recorder.sent[0]?.message as { content: string }).content, /^Still running: 1 background child\n- still-working \(run run-1, step 1\)\n/);
+		assert.doesNotMatch((recorder.sent[0]?.message as { content: string }).content, /has-finished|already-needs-attention|below-threshold/);
+		assert.deepEqual(receipts, [{ type: RUNTIME_NOTICE_RECEIPT_TYPE, data: { sessionId: "owner", sentAt: 3_000 } }]);
+		delivery.deliver(5_000);
 		assert.equal(recorder.sent.length, 2);
-		for (const { message, options } of recorder.sent) {
-			assert.match((message as { content: string }).content, /Subagent active but long-running: worker/);
-			assert.deepEqual(options, { triggerTurn: true });
-		}
 	});
 
 	it("delivers goal notices without starting a new turn", () => {

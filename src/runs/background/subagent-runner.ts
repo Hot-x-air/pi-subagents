@@ -65,6 +65,7 @@ import {
 	formatControlIntercomMessage,
 	formatControlNoticeMessage,
 	shouldEmitOpenToolAttention,
+	shouldNotifyControlEvent,
 } from "../shared/subagent-control.ts";
 import {
 	type RunnerSubagentStep as SubagentStep,
@@ -2665,8 +2666,7 @@ export async function runSubagent(
 		return lastActivityAt;
 	};
 	const emittedControlEventKeys = new Set<string>();
-	// An undefined value records a turn or token notice without starting the elapsed notice interval.
-	const activeLongRunningSteps = new Map<number, number | undefined>();
+	const longRunningSteps = new Map<number, boolean>();
 	const mutatingFailureStates = initialStatusSteps.map(() => createMutatingFailureState());
 	type PendingToolResult = { tool: string; path?: string; mutates: boolean; startedAt?: number; progressText?: string };
 	const pendingToolResults: Array<PendingToolResult | undefined> = initialStatusSteps.map(() => undefined);
@@ -2833,11 +2833,10 @@ export async function runSubagent(
 			tokens: step.tokens?.total ?? 0,
 		});
 		if (!reason) return false;
-		const lastElapsedNoticeAt = activeLongRunningSteps.get(flatIndex);
-		if (reason === "time_threshold") {
-			if (lastElapsedNoticeAt !== undefined && now - lastElapsedNoticeAt < controlConfig.activeNoticeAfterMs) return false;
-		} else if (activeLongRunningSteps.has(flatIndex)) return false;
-		activeLongRunningSteps.set(flatIndex, reason === "time_threshold" ? now : undefined);
+		const elapsed = reason === "time_threshold";
+		const elapsedAlreadyReported = longRunningSteps.get(flatIndex);
+		if (elapsedAlreadyReported === true || (elapsedAlreadyReported === false && !elapsed)) return false;
+		longRunningSteps.set(flatIndex, elapsed);
 		const previous = step.activityState;
 		step.activityState = "active_long_running";
 		statusPayload.activityState = statusPayload.activityState === "needs_attention" ? "needs_attention" : "active_long_running";
@@ -2859,8 +2858,11 @@ export async function runSubagent(
 			currentPath: step.currentPath,
 			elapsedMs: now - startedAt,
 		}));
+		if (elapsed && shouldNotifyControlEvent(controlConfig, event) && controlConfig.notifyChannels.includes("event")) {
+			step.runtimeNoticeEligible = true;
+		}
 		appendControlEvent(event);
-		return previous !== "active_long_running";
+		return previous !== "active_long_running" || step.runtimeNoticeEligible === true;
 	};
 	const steeringMarkerPath = (requestId: string): string => path.join(asyncDir, "control", "steer-recovery", `${Buffer.from(requestId).toString("base64url")}.json`);
 	const markSteeringAttention = (index: number): void => {
@@ -3268,9 +3270,9 @@ export async function runSubagent(
 		step.lastActivityAt = now;
 		statusPayload.lastActivityAt = now;
 		statusPayload.lastUpdate = now;
-		maybeEmitActiveLongRunning(flatIndex, now);
+		const longRunningChanged = maybeEmitActiveLongRunning(flatIndex, now);
 		// A sibling may keep aggregate attention unchanged; publish this step's transition.
-		writeStatusPayload(step.activityState !== previousActivityState);
+		writeStatusPayload(longRunningChanged || step.activityState !== previousActivityState);
 	};
 	const updateRunnerActivityState = (now: number, skipExternalProbeIndex?: number): boolean => {
 		if (!controlConfig.enabled) return false;

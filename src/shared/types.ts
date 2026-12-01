@@ -322,6 +322,7 @@ export interface ControlConfig {
 	enabled?: boolean;
 	needsAttentionAfterMs?: number;
 	activeNoticeAfterMs?: number;
+	runtimeNoticeAfterMs?: number;
 	activeNoticeAfterTurns?: number;
 	activeNoticeAfterTokens?: number;
 	failedToolAttemptsBeforeAttention?: number;
@@ -334,6 +335,8 @@ export interface ResolvedControlConfig {
 	needsAttentionAfterMs: number;
 	needsAttentionAfterMsIsExplicit?: boolean;
 	activeNoticeAfterMs: number;
+	/** Absent in recovery descriptors written before runtime notices had their own threshold. */
+	runtimeNoticeAfterMs?: number;
 	activeNoticeAfterTurns?: number;
 	activeNoticeAfterTokens?: number;
 	failedToolAttemptsBeforeAttention: number;
@@ -2043,6 +2046,8 @@ export interface AsyncStatus {
 		transcriptPath?: string;
 		transcriptError?: string;
 		activityState?: ActivityState;
+		/** The elapsed threshold was reached and this child allows an owner-session notice. */
+		runtimeNoticeEligible?: true;
 		lastActivityAt?: number;
 		currentTool?: string;
 		currentToolArgs?: string;
