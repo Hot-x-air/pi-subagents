@@ -191,6 +191,7 @@ export function shouldNotifyControlEvent(config: ResolvedControlConfig, event: C
 
 export function controlNotificationKey(event: ControlEvent, childIntercomTarget?: string): string {
 	const childKey = childIntercomTarget ?? (event.index !== undefined ? `${event.runId}:${event.index}` : event.runId);
+	if (event.type === "active_long_running" && event.reason === "time_threshold") return `${childKey}:${event.type}:${event.reason}:${event.ts}`;
 	const contextHash = createHash("sha256").update(formatControlNudge(event)).digest("hex").slice(0, 8);
 	const callKey = event.reason === "tool_open_threshold" && event.toolCallId ? `:${event.toolCallId}` : "";
 	return `${childKey}:${event.type}:${event.reason ?? "idle"}${callKey}:${contextHash}`;

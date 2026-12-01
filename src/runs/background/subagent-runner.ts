@@ -2665,7 +2665,8 @@ export async function runSubagent(
 		return lastActivityAt;
 	};
 	const emittedControlEventKeys = new Set<string>();
-	const activeLongRunningSteps = new Set<number>();
+	// An undefined value records a turn or token notice without starting the elapsed notice interval.
+	const activeLongRunningSteps = new Map<number, number | undefined>();
 	const mutatingFailureStates = initialStatusSteps.map(() => createMutatingFailureState());
 	type PendingToolResult = { tool: string; path?: string; mutates: boolean; startedAt?: number; progressText?: string };
 	const pendingToolResults: Array<PendingToolResult | undefined> = initialStatusSteps.map(() => undefined);
@@ -2821,17 +2822,22 @@ export async function runSubagent(
 		return true;
 	};
 	const maybeEmitActiveLongRunning = (flatIndex: number, now: number): boolean => {
-		if (!controlConfig.enabled || activeLongRunningSteps.has(flatIndex)) return false;
+		if (!controlConfig.enabled) return false;
 		const step = statusPayload.steps[flatIndex];
 		if (!step || step.status !== "running" || step.activityState === "needs_attention") return false;
+		const startedAt = step.startedAt ?? overallStartTime;
 		const reason = nextLongRunningTrigger(controlConfig, {
-			startedAt: step.startedAt ?? overallStartTime,
+			startedAt,
 			now,
 			turns: step.turnCount ?? 0,
 			tokens: step.tokens?.total ?? 0,
 		});
 		if (!reason) return false;
-		activeLongRunningSteps.add(flatIndex);
+		const lastElapsedNoticeAt = activeLongRunningSteps.get(flatIndex);
+		if (reason === "time_threshold") {
+			if (lastElapsedNoticeAt !== undefined && now - lastElapsedNoticeAt < controlConfig.activeNoticeAfterMs) return false;
+		} else if (activeLongRunningSteps.has(flatIndex)) return false;
+		activeLongRunningSteps.set(flatIndex, reason === "time_threshold" ? now : undefined);
 		const previous = step.activityState;
 		step.activityState = "active_long_running";
 		statusPayload.activityState = statusPayload.activityState === "needs_attention" ? "needs_attention" : "active_long_running";
@@ -2851,10 +2857,10 @@ export async function runSubagent(
 			currentTool: step.currentTool,
 			currentToolDurationMs: step.currentToolStartedAt ? Math.max(0, now - step.currentToolStartedAt) : undefined,
 			currentPath: step.currentPath,
-			elapsedMs: now - (step.startedAt ?? overallStartTime),
+			elapsedMs: now - startedAt,
 		}));
 		appendControlEvent(event);
-		return true;
+		return previous !== "active_long_running";
 	};
 	const steeringMarkerPath = (requestId: string): string => path.join(asyncDir, "control", "steer-recovery", `${Buffer.from(requestId).toString("base64url")}.json`);
 	const markSteeringAttention = (index: number): void => {

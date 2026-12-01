@@ -41,8 +41,9 @@ export function handleSubagentControlNotice(input: {
 	visibleControlNotices: Set<string>;
 	details: SubagentControlMessageDetails;
 }): void {
-	if (!input.details?.event || input.details.event.type === "active_long_running") return;
-	if (input.details.noticeDeferred) return;
+	const event = input.details?.event;
+	if (!event || input.details.noticeDeferred) return;
+	if (event.type === "active_long_running" && event.reason !== "time_threshold") return;
 	if (input.details.source === "foreground") {
 		// A foreground tool blocks Pi from displaying this message. The run can
 		// finish before Pi flushes it, and queued messages cannot be withdrawn.

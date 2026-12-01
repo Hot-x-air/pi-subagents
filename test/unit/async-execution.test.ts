@@ -237,7 +237,7 @@ describe("async runner execution", () => {
 		assert.equal(result.steps[0]?.allowNestedSubagents, true);
 	});
 
-	it("assigns default and agent-level deadlines to async serial and parallel children", () => {
+	for (const configDefaultTimeoutMs of [undefined, 7_200_000]) it(`assigns async serial and parallel child deadlines with config ${configDefaultTimeoutMs}`, () => {
 		const result = buildAsyncRunnerSteps("timeout-run", {
 			chain: [
 				{ agent: "default-worker", task: "default serial timeout" },
@@ -252,13 +252,15 @@ describe("async runner execution", () => {
 			ctx,
 			asyncDir: path.join(process.cwd(), ".tmp-async-timeout-test"),
 			maxSubagentDepth: 2,
+			...(configDefaultTimeoutMs === undefined ? {} : { configDefaultTimeoutMs }),
 		});
 
 		assert.ok("steps" in result, "expected successful step build");
-		assert.equal(result.steps[0]?.timeoutMs, DEFAULT_ASYNC_TIMEOUT_MS);
+		const defaultTimeoutMs = configDefaultTimeoutMs ?? DEFAULT_ASYNC_TIMEOUT_MS;
+		assert.equal(result.steps[0]?.timeoutMs, defaultTimeoutMs);
 		const parallel = result.steps[1];
 		assert.ok(parallel && "parallel" in parallel && Array.isArray(parallel.parallel));
-		assert.deepEqual(parallel.parallel.map((step) => step.timeoutMs), [DEFAULT_ASYNC_TIMEOUT_MS, 7_000]);
+		assert.deepEqual(parallel.parallel.map((step) => step.timeoutMs), [defaultTimeoutMs, 7_000]);
 	});
 
 	it("uses agent tool budget before config default when no run override exists", () => {

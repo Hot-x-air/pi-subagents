@@ -62,6 +62,21 @@ describe("subagent control notice delivery", () => {
 		assert.deepEqual(recorder.sent[0]?.options, { triggerTurn: true });
 	});
 
+	it("delivers elapsed async notices once per emission while keeping turn and token notices status-only", () => {
+		const recorder = makeRecorder();
+		const input = { pi: recorder.pi, state: makeState(), visibleControlNotices: new Set<string>() };
+		const event = needsAttentionEvent({ type: "active_long_running", to: "active_long_running", reason: "time_threshold", message: "worker is still active" });
+		for (const candidate of [event, event, { ...event, ts: 2 }, { ...event, reason: "turn_threshold" as const }, { ...event, reason: "token_threshold" as const }]) {
+			handleSubagentControlNotice({ ...input, details: { source: "async", event: candidate } });
+		}
+
+		assert.equal(recorder.sent.length, 2);
+		for (const { message, options } of recorder.sent) {
+			assert.match((message as { content: string }).content, /Subagent active but long-running: worker/);
+			assert.deepEqual(options, { triggerTurn: true });
+		}
+	});
+
 	it("delivers goal notices without starting a new turn", () => {
 		const state = makeState();
 		const recorder = makeRecorder();

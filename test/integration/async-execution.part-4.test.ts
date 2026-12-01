@@ -1211,6 +1211,38 @@ setTimeout(() => process.exit(90), 15000).unref();
 		for (const row of attention) assert.doesNotMatch(row.noticeText, /"action":"command\.(status|yield|cancel)"/);
 	});
 
+	it("background runners repeat elapsed notices no faster than activeNoticeAfterMs", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		const id = `async-elapsed-notice-${Date.now().toString(36)}`;
+		const eventsPath = path.join(ASYNC_DIR, id, "events.jsonl");
+		const release = path.join(tempDir, "release-elapsed-notice");
+		const interval = 2_000;
+		mockPi.onCall({ steps: [{ waitForPath: release, jsonl: [events.assistantMessage("Done")] }] });
+		await executeAsyncSingle(id, {
+			agent: "worker", task: "Wait for release", agentConfig: makeAgent("worker"),
+			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+			shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: interval, failedToolAttemptsBeforeAttention: 3, notifyOn: ["active_long_running"], notifyChannels: ["event", "async"] },
+		});
+
+		const readNotices = (): { ts: number; elapsedMs: number }[] => fs.existsSync(eventsPath)
+			? fs.readFileSync(eventsPath, "utf-8").split("\n").slice(0, -1)
+				.filter((line) => line.includes('"reason":"time_threshold"'))
+				.map((line) => JSON.parse(line).event)
+			: [];
+		try {
+			const deadline = Date.now() + 10_000;
+			while (readNotices().length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+		} finally {
+			fs.writeFileSync(release, "done");
+		}
+		assert.equal((await readAsyncPayload(id)).success, true);
+		const notices = readNotices();
+		assert.ok(notices.length >= 2, `expected a repeated elapsed notice, received ${notices.length}`);
+		assert.ok(notices[0]!.elapsedMs >= interval);
+		assert.ok(notices.slice(1).every((event, index) => event.ts - notices[index]!.ts >= interval));
+	});
+
 	it("background runs emit active-long-running control events from child turns", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({
 			steps: [
