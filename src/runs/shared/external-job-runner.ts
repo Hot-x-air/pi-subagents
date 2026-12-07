@@ -363,7 +363,9 @@ export async function runExternalJob(input: {
 						publish(statusFromHandle({ provider, promptDigest, options, followUp: input.followUp, previous: current, handle: stoppedHandle }));
 						message = input.stopMessage ?? `Subagent stopped; external provider job '${handle.providerJobId}' is ${stoppedHandle.state}.`;
 					} catch (error) {
-						message = `${message} Provider stop failed: ${error instanceof Error ? error.message : String(error)}`;
+						const detail = `Provider stop failed; external provider job '${handle.providerJobId}' may still be running: ${error instanceof Error ? error.message : String(error)}`;
+						publish(failureStatus({ provider, promptDigest, options, followUp: input.followUp, previous: current, code: "stop-failed", message: detail }));
+						message = `${input.stopMessage ?? "Subagent stopped."} ${detail}`;
 					}
 				}
 				return { output: message, exitCode: 1, error: message, ...(timedOut ? { timedOut: true } : {}), ...(stopped ? { stopped: true } : {}), externalJob: current! };

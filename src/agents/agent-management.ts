@@ -793,7 +793,7 @@ function formatAcceptanceDisplayLabel(value: string): string {
 	return JSON.stringify(previewDisplayText(value, 80));
 }
 
-const EXTERNAL_JOB_CAPABILITIES = { stop: false, steer: false, resume: false, structuredOutput: false, toolEvents: false } as const;
+const EXTERNAL_JOB_CAPABILITIES = { stop: true, steer: false, resume: false, structuredOutput: false, toolEvents: false } as const;
 const PI_AGENT_RUNNER = { type: "pi" } as const;
 
 function listOrEmpty<T>(values: T[] | undefined): T[] {

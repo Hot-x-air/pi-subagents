@@ -719,6 +719,8 @@ describe("external-job runner bridge", () => {
 		assert.equal(result.stopped, true);
 		assert.match(result.error ?? "", /may still be running/);
 		assert.match(result.error ?? "", /does not support stop/);
+		assert.equal(result.externalJob.failureCode, "stop-failed");
+		assert.equal(result.externalJob.providerJobId, "job-nostop");
 	});
 
 	it("stops waiting for start when local timeout fires before a provider job id", async () => {

@@ -309,7 +309,7 @@ it("retains materialized cards for incomplete, nested, uncertain and non-running
 			if (kind === "foreground") h.state.foregroundControls.set("unknown", { runId: "unknown", mode: "single", startedAt: 1000, updatedAt: 1000, parentWorkflowRunId: h.job.asyncId });
 			if (kind === "chain") { alpha.mode = "chain"; alpha.agents = ["alpha-worker", "pending-worker"]; }
 			if (kind === "external") alpha.steps = [{ agent: "alpha-worker", status: "running", runner: {
-				type: "external-job", provider: "test", options: {}, capabilities: { stop: false, steer: false, resume: false, structuredOutput: false, toolEvents: false },
+				type: "external-job", provider: "test", options: {}, capabilities: { stop: true, steer: false, resume: false, structuredOutput: false, toolEvents: false },
 			} }];
 			if (kind === "overflow") h.job.steps = Array.from({ length: 4 }, (_, i) => ({ agent: `lane-${i}`, status: "running" }));
 			renderWidget(h.ctx, [...h.state.asyncJobs.values()]); h.setExpanded(true);

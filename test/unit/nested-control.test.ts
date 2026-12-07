@@ -921,7 +921,7 @@ describe("nested control routing", () => {
 });
 
 const NESTED_ADVISOR = "nested-advisor";
-const EXTERNAL_JOB_RUNNER = { type: "external-job", provider: NESTED_ADVISOR, options: {}, capabilities: { stop: false, steer: false, resume: false, structuredOutput: false, toolEvents: false } };
+const EXTERNAL_JOB_RUNNER = { type: "external-job", provider: NESTED_ADVISOR, options: {}, capabilities: { stop: true, steer: false, resume: false, structuredOutput: false, toolEvents: false } };
 const AGENTS = [makeAgent("advisor", { runner: { type: "external-job", provider: NESTED_ADVISOR, options: {} } }), makeAgent("worker")];
 
 function externalJobStep(overrides: { providerJobId?: string; state?: string; externalJob?: false } = {}) {
