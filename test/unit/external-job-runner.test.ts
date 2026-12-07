@@ -663,6 +663,66 @@ describe("external-job runner bridge", () => {
 		assert.equal(result.externalJob.providerJobId, "job-1");
 	});
 
+	it("asks the provider to stop its job when the subagent is stopped locally", async () => {
+		const dir = tempDir("pi-external-job-stop-");
+		let stop: (() => void) | undefined;
+		const stoppedIds: string[] = [];
+		registerExternalJobProvider({
+			name: "ticket-run",
+			start: () => { queueMicrotask(() => stop!()); return { providerJobId: "job-stop", state: "running" }; },
+			status: (providerJobId) => ({ providerJobId, state: "running" }),
+			reattach: (providerJobId) => ({ providerJobId, state: "running" }),
+			result: (providerJobId) => ({ providerJobId, state: "running" }),
+			stop: (providerJobId) => { stoppedIds.push(providerJobId); return { providerJobId, state: "stopped" }; },
+		});
+
+		const result = await serviceUntil(dir, runExternalJob({
+			provider: "ticket-run",
+			cwd: dir,
+			prompt: "prompt",
+			asyncDir: dir,
+			stepIndex: 0,
+			runId: "run-stop",
+			agent: "nas-worker",
+			registerStop: (registered) => { stop = registered; },
+		}));
+
+		assert.deepEqual(stoppedIds, ["job-stop"]);
+		assert.equal(result.stopped, true);
+		assert.equal(result.exitCode, 1);
+		assert.equal(result.externalJob.state, "stopped");
+		assert.match(result.error ?? "", /is stopped/);
+	});
+
+	it("reports that the job may still run when the provider has no stop", async () => {
+		const dir = tempDir("pi-external-job-stop-unsupported-");
+		let stop: (() => void) | undefined;
+		registerExternalJobProvider({
+			name: "surf-oracle",
+			start: () => { queueMicrotask(() => stop!()); return { providerJobId: "job-nostop", state: "running" }; },
+			status: (providerJobId) => ({ providerJobId, state: "running" }),
+			reattach: (providerJobId) => ({ providerJobId, state: "running" }),
+			result: (providerJobId) => ({ providerJobId, state: "running" }),
+		});
+
+		const result = await serviceUntil(dir, runExternalJob({
+			provider: "surf-oracle",
+			cwd: dir,
+			prompt: "prompt",
+			asyncDir: dir,
+			stepIndex: 0,
+			runId: "run-stop-unsupported",
+			agent: "gpt-pro",
+			registerStop: (registered) => { stop = registered; },
+		}));
+
+		assert.equal(result.stopped, true);
+		assert.match(result.error ?? "", /may still be running/);
+		assert.match(result.error ?? "", /does not support stop/);
+		assert.equal(result.externalJob.failureCode, "stop-failed");
+		assert.equal(result.externalJob.providerJobId, "job-nostop");
+	});
+
 	it("stops waiting for start when local timeout fires before a provider job id", async () => {
 		const dir = tempDir("pi-external-job-start-local-timeout-");
 		let starts = 0;

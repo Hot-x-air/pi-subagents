@@ -343,7 +343,7 @@ describe("async run status inspection", () => {
 				steps: [{
 					agent: "gpt-pro",
 					status: "complete",
-					runner: { type: "external-job", provider: "surf-oracle", options: {}, capabilities: { stop: false, steer: false, resume: false, structuredOutput: false, toolEvents: false } },
+					runner: { type: "external-job", provider: "surf-oracle", options: {}, capabilities: { stop: true, steer: false, resume: false, structuredOutput: false, toolEvents: false } },
 					externalJob: { provider: "surf-oracle", providerJobId: "job-parent", promptDigest: "digest", options: {}, state: "completed" },
 				}],
 			}, null, 2), "utf-8");

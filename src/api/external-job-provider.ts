@@ -9,7 +9,7 @@ const MAX_FAILURE_MESSAGE_LENGTH = 4_096;
 const MAX_URL_LENGTH = 4_096;
 
 export type ExternalJobState = "queued" | "running" | "completed" | "failed" | "stopped" | "blocked";
-export type ExternalJobOperation = "start" | "follow-up" | "status" | "result" | "reattach";
+export type ExternalJobOperation = "start" | "follow-up" | "status" | "result" | "reattach" | "stop";
 
 export type ExternalJobOptions = Record<string, unknown>;
 
@@ -54,6 +54,8 @@ export interface ExternalJobProvider {
 	status(providerJobId: string): Promise<ExternalJobHandle> | ExternalJobHandle;
 	result(providerJobId: string): Promise<ExternalJobResult> | ExternalJobResult;
 	reattach(providerJobId: string): Promise<ExternalJobHandle> | ExternalJobHandle;
+	/** Optional: end the provider job when the subagent is stopped locally. Without it, a local stop leaves the job running. */
+	stop?(providerJobId: string): Promise<ExternalJobHandle> | ExternalJobHandle;
 }
 
 export class ExternalJobProviderError extends Error {
