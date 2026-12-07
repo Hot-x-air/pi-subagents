@@ -582,7 +582,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 				steps: [{
 					agent: "gpt-pro",
 					status: "complete",
-					runner: { type: "external-job", provider: "surf-oracle", options: { tier: "pro" }, capabilities: { stop: false, steer: false, resume: false, structuredOutput: false, toolEvents: false } },
+					runner: { type: "external-job", provider: "surf-oracle", options: { tier: "pro" }, capabilities: { stop: true, steer: false, resume: false, structuredOutput: false, toolEvents: false } },
 					externalJob: { provider: "surf-oracle", providerJobId: "job-parent", promptDigest: externalJobPromptDigest("original prompt"), options: { tier: "pro" }, state: "completed" },
 				}],
 			}, null, 2), "utf-8");
@@ -746,7 +746,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 				}, {
 					agent: "gpt-pro",
 					status: "complete",
-					runner: { type: "external-job", provider: "surf-oracle", options: { tier: "pro" }, capabilities: { stop: false, steer: false, resume: false, structuredOutput: false, toolEvents: false } },
+					runner: { type: "external-job", provider: "surf-oracle", options: { tier: "pro" }, capabilities: { stop: true, steer: false, resume: false, structuredOutput: false, toolEvents: false } },
 					externalJob: { provider: "surf-oracle", providerJobId: "job-second", promptDigest: externalJobPromptDigest("original prompt"), options: { tier: "pro" }, state: "completed" },
 				}],
 			}, null, 2), "utf-8");
@@ -804,7 +804,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 					steps: [{
 						agent: "gpt-pro",
 						status: stepStatus,
-						runner: { type: "external-job", provider: "surf-oracle", options: { tier: "pro" }, capabilities: { stop: false, steer: false, resume: false, structuredOutput: false, toolEvents: false } },
+						runner: { type: "external-job", provider: "surf-oracle", options: { tier: "pro" }, capabilities: { stop: true, steer: false, resume: false, structuredOutput: false, toolEvents: false } },
 						externalJob: { provider: "surf-oracle", providerJobId: "job-parent", promptDigest: externalJobPromptDigest("original prompt"), options: suffix === "mismatch" ? { tier: "old" } : { tier: "pro" }, state: providerState },
 					}],
 				}, null, 2), "utf-8");
