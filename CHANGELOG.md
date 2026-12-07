@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- External-job providers may expose an optional `stop(providerJobId)`. When a running external-job subagent is stopped, the runner now asks the provider to end its job and reports the job's final state. A provider without `stop` behaves as before: the run ends locally and the message says the job may still be running, and that the provider does not support stop.
+
 ## [0.88.0] - 2026-11-10
 
 ### Highlights

@@ -199,7 +199,7 @@ function assertRequest(value: unknown, filePath: string): ExternalJobBridgeReque
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`External-job bridge request '${filePath}' must be an object.`);
 	const request = value as ExternalJobBridgeRequest;
 	if (typeof request.id !== "string" || !request.id) throw new Error(`External-job bridge request '${filePath}' has invalid id.`);
-	if (request.operation !== "start" && request.operation !== "follow-up" && request.operation !== "status" && request.operation !== "result" && request.operation !== "reattach") throw new Error(`External-job bridge request '${filePath}' has invalid operation.`);
+	if (request.operation !== "start" && request.operation !== "follow-up" && request.operation !== "status" && request.operation !== "result" && request.operation !== "reattach" && request.operation !== "stop") throw new Error(`External-job bridge request '${filePath}' has invalid operation.`);
 	if (typeof request.provider !== "string" || !request.provider.trim()) throw new Error(`External-job bridge request '${filePath}' has invalid provider.`);
 	if (typeof request.createdAt !== "number") throw new Error(`External-job bridge request '${filePath}' has invalid createdAt.`);
 	if (request.claimedAt !== undefined && typeof request.claimedAt !== "number") throw new Error(`External-job bridge request '${filePath}' has invalid claimedAt.`);
@@ -235,6 +235,11 @@ async function executeBridgeRequest(request: ExternalJobBridgeRequest, claimDir?
 				throw new ExternalJobProviderError(`External-job provider '${request.provider}' does not support follow-up. Update or reload the provider package, then retry action='resume'.`, { code: "follow-up-unsupported" });
 			}
 			raw = await provider.followUp(request.followUp!);
+		} else if (request.operation === "stop") {
+			if (typeof provider.stop !== "function") {
+				throw new ExternalJobProviderError(`External-job provider '${request.provider}' does not support stop; its job may still be running.`, { code: "stop-unsupported" });
+			}
+			raw = await provider.stop(request.providerJobId!);
 		} else {
 			raw = request.operation === "status"
 				? await provider.status(request.providerJobId!)
