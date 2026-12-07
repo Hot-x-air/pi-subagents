@@ -354,9 +354,20 @@ export async function runExternalJob(input: {
 		publish(statusFromHandle({ provider, promptDigest, options, followUp: input.followUp, startedAt, previous: current, handle }));
 		while (!terminal(handle.state)) {
 			if (timedOut || stopped) {
-				const message = stopped
+				let message = stopped
 					? input.stopMessage ?? `Subagent stopped locally; external provider job '${handle.providerJobId}' may still be running.`
 					: input.timeoutMessage ?? `Subagent timed out locally; external provider job '${handle.providerJobId}' may still be running.`;
+				if (stopped) {
+					try {
+						const stoppedHandle = await requestExternalJobOperation<ExternalJobHandle>(input.asyncDir, { operation: "stop", provider, providerJobId: handle.providerJobId });
+						publish(statusFromHandle({ provider, promptDigest, options, followUp: input.followUp, previous: current, handle: stoppedHandle }));
+						message = input.stopMessage ?? `Subagent stopped; external provider job '${handle.providerJobId}' is ${stoppedHandle.state}.`;
+					} catch (error) {
+						const detail = `Provider stop failed; external provider job '${handle.providerJobId}' may still be running: ${error instanceof Error ? error.message : String(error)}`;
+						publish(failureStatus({ provider, promptDigest, options, followUp: input.followUp, previous: current, code: "stop-failed", message: detail }));
+						message = `${input.stopMessage ?? "Subagent stopped."} ${detail}`;
+					}
+				}
 				return { output: message, exitCode: 1, error: message, ...(timedOut ? { timedOut: true } : {}), ...(stopped ? { stopped: true } : {}), externalJob: current! };
 			}
 			await sleep(STATUS_POLL_INTERVAL_MS);

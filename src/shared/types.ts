@@ -1883,7 +1883,7 @@ export interface ExternalJobRunnerStatus {
 	provider: string;
 	options: Record<string, unknown>;
 	capabilities: {
-		stop: false;
+		stop: true;
 		steer: false;
 		resume: false;
 		structuredOutput: false;

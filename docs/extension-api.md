@@ -511,8 +511,11 @@ const dispose = registerExternalJobProvider({
   status: (providerJobId) => getSurfJobStatus(providerJobId),
   result: (providerJobId) => getSurfJobResult(providerJobId),
   reattach: (providerJobId) => reattachSurfJob(providerJobId),
+  stop: (providerJobId) => stopSurfJob(providerJobId),
 });
 ```
+
+`stop(providerJobId)` is optional. When a running external-job subagent is stopped, the runner asks the provider to end the job and records the returned state. Without it, a stop ends the run locally and the job may keep running.
 
 The provider returns handles with `providerJobId`, `state`, optional `handleUrl`/`conversationUrl`, optional `failureCode`/`failureMessage`, and optional `blockingJobId` for capacity conflicts. `result` can also return `output` and/or `artifactPath`.
 
