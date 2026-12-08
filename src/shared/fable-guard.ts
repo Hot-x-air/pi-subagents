@@ -14,9 +14,13 @@ export function isFableModel(model: string | undefined): boolean {
 
 /** The refusal for a child that would run on a Fable model; lists the non-Fable registry models the caller can pass instead. */
 export function fableRefusal(subject: string, model: string, availableModels?: ReadonlyArray<{ fullId: string }>): string {
-	const choices = (availableModels ?? []).map((entry) => entry.fullId).filter((id) => !isFableModel(id)).sort();
+	// The refused model's own provider first: the likeliest replacement for the caller.
+	const provider = model.includes("/") ? model.slice(0, model.indexOf("/") + 1) : undefined;
+	const sameProvider = (id: string) => provider !== undefined && id.startsWith(provider);
+	const choices = (availableModels ?? []).map((entry) => entry.fullId).filter((id) => !isFableModel(id))
+		.sort((left, right) => Number(sameProvider(right)) - Number(sameProvider(left)) || left.localeCompare(right));
 	const shown = choices.slice(0, MAX_LISTED_CHOICES);
-	const more = choices.length > shown.length ? ` and ${choices.length - shown.length} more (subagent action "list" shows them all)` : "";
+	const more = choices.length > shown.length ? ` and ${choices.length - shown.length} more (subagent action "models" lists them all)` : "";
 	const list = shown.length ? ` Valid choices: ${shown.join(", ")}${more}.` : "";
 	return `Fable subagents are not allowed (Storm, 2026-12-08): ${subject} would run on '${model}'. Pass an explicit non-Fable model as provider/id.${list}`;
 }

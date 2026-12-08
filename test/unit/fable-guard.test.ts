@@ -8,7 +8,7 @@ import { createChildSafeState } from "../../src/extension/fanout-child.ts";
 import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
 import { resolveClaudeCodeOverride } from "../../src/runs/shared/claude-code-adapter.ts";
 import { resolveEffectiveSubagentModel, resolveModelSelection } from "../../src/runs/shared/model-resolution.ts";
-import { isFableModel } from "../../src/shared/fable-guard.ts";
+import { fableRefusal, isFableModel } from "../../src/shared/fable-guard.ts";
 import { makeMinimalCtx } from "../support/helpers.ts";
 
 const FABLE = "anthropic/claude-fable-5-2";
@@ -38,6 +38,16 @@ describe("isFableModel", () => {
 	});
 	it("does not match other models or empty input", () => {
 		for (const model of [OPUS, "openai/gpt-5:high", "inherit", "", undefined]) assert.equal(isFableModel(model), false, String(model));
+	});
+});
+
+describe("fableRefusal", () => {
+	it("lists the refused model's provider first, never Fable, and caps the list", () => {
+		const many = [{ fullId: "alpha/a" }, { fullId: "zeta/claude-fable-5" }, { fullId: "zeta/b" }, ...Array.from({ length: 25 }, (_, index) => ({ fullId: `beta/m${String(index).padStart(2, "0")}` }))];
+		const message = fableRefusal("this child", "zeta/claude-fable-5-2", many);
+		assert.match(message, /Valid choices: zeta\/b, alpha\/a, beta\/m00,/);
+		assert.match(message, /and 7 more \(subagent action "models" lists them all\)\.$/);
+		assert.doesNotMatch(message.slice(message.indexOf("Valid choices")), /fable/i);
 	});
 });
 
