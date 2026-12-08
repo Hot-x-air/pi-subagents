@@ -31,6 +31,7 @@ import {
 import { parseFrontmatter, parseUnquotedList } from "./frontmatter.ts";
 import { resolveEffectiveThinking, THINKING_LEVELS, toModelInfo } from "../shared/model-info.ts";
 import { isUnavailableSubagentModel, knownModelProviders, resolveSubagentModelOverride, type ParentModel } from "../runs/shared/model-resolution.ts";
+import { isFableModel } from "../shared/fable-guard.ts";
 import { validateToolBudgetConfig } from "../runs/shared/tool-budget.ts";
 import { formatReviewGateLabel, validateAcceptanceInput } from "../runs/shared/acceptance.ts";
 import { CODE_OWNED_EXTERNAL_CLI_ADAPTER_LABEL, isCodeOwnedExternalCliAdapterId, resolveExternalCliRunnerStatus, validateCodeOwnedProfileRunner } from "../runs/shared/external-cli-contract.ts";
@@ -1134,7 +1135,7 @@ function handleModels(params: ManagementParams, ctx: ManagementContext): AgentTo
 		lines.push("");
 	}
 
-	const availableFullIds = availableModels.map((m) => m.fullId).sort();
+	const availableFullIds = availableModels.map((m) => m.fullId).filter((fullId) => !isFableModel(fullId)).sort();
 	if (!requestedAgent && availableFullIds.length > 0) {
 		lines.push("Available models in this session's registry (copy an exact provider/id when passing model):");
 		lines.push("");

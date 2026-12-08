@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Subagents never run on a Fable model. A launch whose child would use one, from the call, the agent definition, `subagents.defaultModel` or the parent session, is refused before the child starts, and the refusal lists non-Fable models to pass instead. A workflow, including `workflow: "parallel"`, is refused whole, naming the child, when the script states the child's model or agent. Claude Code children refuse a Fable `--model`, profile generation skips Fable models, and `models` no longer lists them.
+
 ### Added
 
 - External-job providers may expose an optional `stop(providerJobId)`. When a running external-job subagent is stopped, the runner now asks the provider to end its job and records the returned state on the step. If the provider has no `stop` or its stop fails, the step's external job gets `failureCode: "stop-failed"` and the stopped step's text says the job may still be running and why. External-job runners now report `stop=true` in their capabilities.
