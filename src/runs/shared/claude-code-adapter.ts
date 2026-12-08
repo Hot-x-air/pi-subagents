@@ -148,7 +148,7 @@ export function resolveClaudeCodeOverride(input: {
 		level = thinkingSuffix ? thinkingSuffix.slice(1) : undefined;
 		if (baseModel) {
 			if (!CLAUDE_CODE_MODEL_PATTERN.test(baseModel)) throw new Error(`Invalid Claude Code model ${JSON.stringify(requested)}; ${INVALID_CLAUDE_CODE_MODEL}.`);
-			assertNotFableModel(baseModel, `Claude Code child${input.agentName ? ` '${input.agentName}'` : ""}`);
+			assertNotFableModel(baseModel, `Claude Code child${input.agentName ? ` '${input.agentName}'` : ""}`, [{ fullId: "opus" }, { fullId: "sonnet" }]);
 			model = baseModel;
 			args.push("--model", baseModel);
 		} else if (!level) {

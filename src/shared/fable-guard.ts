@@ -25,7 +25,7 @@ export function fableRefusal(subject: string, model: string, availableModels?: M
 	const shown = choices.slice(0, MAX_LISTED_CHOICES);
 	const more = choices.length > shown.length ? ` and ${choices.length - shown.length} more (subagent action "models" lists them all)` : "";
 	const list = shown.length ? ` Valid choices: ${shown.join(", ")}${more}.` : "";
-	return `Fable subagents are not allowed (Storm, 2026-12-08): ${subject} would run on '${model}'. Pass an explicit non-Fable model as provider/id.${list}`;
+	return `Fable subagents are not allowed (Storm, 2026-12-08): ${subject} would run on '${model}'. Pass an explicit non-Fable model; a resumed child keeps its model, so start a new child instead.${list}`;
 }
 
 export function assertNotFableModel(model: string | undefined, subject: string, availableModels?: ModelChoices): void {

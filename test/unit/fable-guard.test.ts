@@ -90,7 +90,7 @@ describe("model resolution refuses Fable children", () => {
 		assert.deepEqual(resolveModelSelection(primary, models, undefined, { origin: "inherited", primaryModelFromParent: true }), { model: OPUS });
 	});
 	it("refuses a Fable model for a Claude Code child, from the caller or the agent", () => {
-		assert.throws(() => resolveClaudeCodeOverride({ model: "claude-fable-5-2" }), REFUSAL);
+		assert.throws(() => resolveClaudeCodeOverride({ model: "claude-fable-5-2" }), /Fable subagents are not allowed \(Storm, 2026-12-08\)[\s\S]*Valid choices: opus, sonnet\./);
 		assert.throws(() => resolveClaudeCodeOverride({ agent: { model: "claude-fable-5-2:high" } }), REFUSAL);
 		assert.deepEqual(resolveClaudeCodeOverride({ model: "opus" })?.model, "opus");
 	});
