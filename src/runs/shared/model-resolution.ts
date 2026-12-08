@@ -1,6 +1,7 @@
 import { splitKnownThinkingSuffix as splitThinkingSuffix, type ModelInfo as AvailableModelInfo } from "../../shared/model-info.ts";
 import { checkModelScope, SCOPED_PATTERN, type ModelScopeCheckRule, type ModelScopeViolation, type ModelSource } from "./model-scope.ts";
 import { editDistance } from "../../shared/edit-distance.ts";
+import { assertNotFableModel } from "../../shared/fable-guard.ts";
 
 export type { AvailableModelInfo };
 
@@ -505,6 +506,8 @@ export function resolveModelSelection(
 	if (resolved && scopes.some((scope) => scope.enforce === true && scope.strict === true)) {
 		enforceModelScopes(resolved, scopes, "inherited", options?.onWarn);
 	}
+	// Every Pi child launch resolves its model here, so this refusal covers paths without an earlier check.
+	assertNotFableModel(resolved, origin === "inherited" ? "this child, inheriting the parent session's model," : "this child", availableModels);
 	return { ...(resolved ? { model: resolved } : {}), ...(requestedModel ? { requestedModel } : {}) };
 }
 /** Context-overflow signals used to surface a clear input-too-large error. */

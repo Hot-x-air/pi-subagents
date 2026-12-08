@@ -7,6 +7,7 @@ import { getPiSpawnCommand } from "../runs/shared/pi-spawn.ts";
 import { findModelInfo, getSupportedThinkingLevels, splitKnownThinkingSuffix, toModelInfo } from "../shared/model-info.ts";
 import { withSettingsFileLease } from "../shared/settings-file-lease.ts";
 import { getAgentDir } from "../shared/utils.ts";
+import { fableRefusal, isFableModel } from "../shared/fable-guard.ts";
 
 export const DEFAULT_PROVIDER_MODELS_MAX_AGE_DAYS = 7;
 
@@ -341,6 +342,7 @@ async function probeModel(
 	if (typeof pi.exec !== "function") {
 		return { status: "skipped", message: "pi.exec is unavailable in this runtime." };
 	}
+	if (isFableModel(fullId)) return { status: "skipped", message: fableRefusal("a profile probe", fullId) };
 	const spawnSpec = getPiSpawnCommand(["-p", "--model", fullId, "--no-tools", 'Reply with exactly "OK".']);
 	const result = await pi.exec(spawnSpec.command, spawnSpec.args, {
 		cwd: os.tmpdir(),

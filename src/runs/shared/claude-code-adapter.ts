@@ -3,6 +3,7 @@ import type { ExternalCliPreflightSpec } from "./external-cli-preflight.ts";
 import { splitKnownThinkingSuffix, THINKING_LEVELS, type ThinkingLevel } from "../../shared/model-info.ts";
 import { assertThinkingWithinCeiling } from "../../shared/thinking-ceiling.ts";
 import { checkModelScope, type ResolvedModelScope } from "./model-scope.ts";
+import { assertNotFableModel } from "../../shared/fable-guard.ts";
 
 const MAX_EVENT_TYPE_LENGTH = 128;
 const MAX_ERROR_LENGTH = 4_096;
@@ -147,6 +148,7 @@ export function resolveClaudeCodeOverride(input: {
 		level = thinkingSuffix ? thinkingSuffix.slice(1) : undefined;
 		if (baseModel) {
 			if (!CLAUDE_CODE_MODEL_PATTERN.test(baseModel)) throw new Error(`Invalid Claude Code model ${JSON.stringify(requested)}; ${INVALID_CLAUDE_CODE_MODEL}.`);
+			assertNotFableModel(baseModel, `Claude Code child${input.agentName ? ` '${input.agentName}'` : ""}`);
 			model = baseModel;
 			args.push("--model", baseModel);
 		} else if (!level) {

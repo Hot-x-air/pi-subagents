@@ -43,6 +43,8 @@ export interface WorkflowScriptValidationOptions {
 	maxSubagentSpawnsPerRun?: number;
 	/** Returns why launch-time resolution would reject this literal child agent name. */
 	agentNameError?: (name: string) => string | undefined;
+	/** Returns why launch would refuse this literal child's model (Fable, Storm 2026-12-08); `model` is undefined when the child names none. */
+	childModelError?: (child: { label: string; agent: string; model?: string }) => string | undefined;
 }
 
 export interface WorkflowScriptChildResult {
@@ -951,6 +953,37 @@ function validateStaticChildAgents(call: AstNode, agentNameError: (name: string)
 	return errors;
 }
 
+// A child the validator cannot read statically (spread, computed key, non-literal model or agent) is checked again at launch.
+function validateStaticChildModels(call: AstNode, childModelError: NonNullable<WorkflowScriptValidationOptions["childModelError"]>): WorkflowScriptValidationError[] {
+	const args = Array.isArray(call.arguments) ? call.arguments : [];
+	const children: Array<{ label: string; params: unknown }> = directRunsCall(call, "run")
+		? [{ label: `runs.run '${literalString(args[0]) ?? "?"}'`, params: args[1] }]
+		: directRunsCall(call, "all")
+			? arrayElements(args[0]).map((params, index) => ({ label: `runs.all item ${index}`, params }))
+			: directRunsCall(call, "lanes")
+				? arrayElements(args[0]).flatMap((lane, laneIndex) => staticLane(lane) ? arrayElements(directObjectPropertyValue(lane, "stages")).map((params, stageIndex) => ({ label: `runs.lanes lane ${laneIndex} stage ${stageIndex}`, params })) : [])
+				: [];
+	const errors: WorkflowScriptValidationError[] = [];
+	for (const child of children) {
+		if (!astNode(child.params) || child.params.type !== "ObjectExpression" || !Array.isArray(child.params.properties)) continue;
+		const fields = new Map<string, unknown>();
+		let readable = true;
+		for (const property of child.params.properties) {
+			const name = astNode(property) && property.type === "Property" && property.kind === "init" ? staticPropertyKey(property) : undefined;
+			if (typeof name !== "string") readable = false;
+			else fields.set(name, (property as AstNode).value);
+		}
+		const agent = literalString(fields.get("agent"));
+		const model = fields.has("model") ? literalString(fields.get("model")) : undefined;
+		if (!readable || agent === undefined || (fields.has("model") && model === undefined)) continue;
+		// Without its own model the child inherits through an agent or a parent that cwd, agentScope or resume can change.
+		if (model === undefined && (fields.has("cwd") || fields.has("agentScope") || fields.has("resume"))) continue;
+		const error = childModelError({ label: child.label, agent, ...(model !== undefined ? { model } : {}) });
+		if (error) errors.push({ kind: "agent", message: error, ...nodeLocation(child.params) });
+	}
+	return errors;
+}
+
 function directRunsAllKeys(call: AstNode): Array<{ key: string; node: AstNode }> {
 	const args = Array.isArray(call.arguments) ? call.arguments : [];
 	return arrayElements(args[0]).flatMap((item) => {
@@ -1136,6 +1169,7 @@ export function validateWorkflowScript(script: string, options: WorkflowScriptVa
 	// A rebound `runs` may not be the workflow API, so its calls prove nothing about child launches.
 	const runsRebound = invalidatesRunsBinding(workflowBody);
 	const agentNameError = options.agentNameError && !runsRebound ? options.agentNameError : undefined;
+	const childModelError = options.childModelError && !runsRebound ? options.childModelError : undefined;
 	walkAst(workflowBody, (node) => {
 		if (node !== wrapper && node.async === true && (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression")) {
 			errors.push({ message: "workflowScript does not support nested async functions. Use top-level await, plain helper functions that return runs.run(...), or explicit Promise chains.", ...nodeLocation(node) });
@@ -1169,6 +1203,7 @@ export function validateWorkflowScript(script: string, options: WorkflowScriptVa
 		if (directRunsCall(node, "host")) errors.push(...validateStaticHostCall(node));
 		if (directRunsCall(node, "lanes") && !runsRebound) errors.push(...validateStaticLaneResumes(node));
 		if (agentNameError) errors.push(...validateStaticChildAgents(node, agentNameError));
+		if (childModelError) errors.push(...validateStaticChildModels(node, childModelError));
 		const boundaryValue = node.type === "CallExpression" && astNode(node.callee) && node.callee.type === "Identifier" && node.callee.name === "emit" && Array.isArray(node.arguments) && astNode(node.arguments[0])
 			? node.arguments[0]
 			: node.type === "CallExpression" && astNode(node.callee) && node.callee.type === "MemberExpression" && astNode(node.callee.object) && node.callee.object.type === "Identifier" && node.callee.object.name === "state" && astNode(node.callee.property) && node.callee.property.type === "Identifier" && node.callee.property.name === "set" && Array.isArray(node.arguments) && astNode(node.arguments[1])

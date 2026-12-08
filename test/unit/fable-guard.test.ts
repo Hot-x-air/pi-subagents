@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { discoverAgents } from "../../src/agents/agents.ts";
+import { createChildSafeState } from "../../src/extension/fanout-child.ts";
+import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
+import { resolveClaudeCodeOverride } from "../../src/runs/shared/claude-code-adapter.ts";
+import { resolveEffectiveSubagentModel, resolveModelSelection } from "../../src/runs/shared/model-resolution.ts";
+import { isFableModel } from "../../src/shared/fable-guard.ts";
+import { makeMinimalCtx } from "../support/helpers.ts";
+
+const FABLE = "anthropic/claude-fable-5-2";
+const OPUS = "anthropic/claude-opus-5";
+const registry = [
+	{ provider: "anthropic", id: "claude-fable-5-2" },
+	{ provider: "anthropic", id: "claude-opus-5" },
+	{ provider: "openai", id: "gpt-5" },
+];
+const models = registry.map((model) => ({ ...model, fullId: `${model.provider}/${model.id}` }));
+const REFUSAL = /Fable subagents are not allowed \(Storm, 2026-12-08\)/;
+
+function assertRefusal(message: string): void {
+	assert.match(message, REFUSAL);
+	assert.match(message, /explicit/);
+	assert.match(message, /anthropic\/claude-opus-5/, "names a valid choice");
+	assert.match(message, /openai\/gpt-5/, "names a valid choice");
+	const choices = message.slice(message.indexOf("explicit"));
+	assert.doesNotMatch(choices, /claude-fable-5-2(?!['])\b.*,/, "does not offer Fable as a choice");
+}
+
+describe("isFableModel", () => {
+	it("matches Fable ids with any provider prefix, case and thinking suffix", () => {
+		for (const model of [FABLE, "claude-fable-5-2", "Anthropic/Claude-FABLE-5-2", "openrouter/anthropic/claude-fable-5-2", `${FABLE}:high`, "fable", " fable:low "]) {
+			assert.equal(isFableModel(model), true, model);
+		}
+	});
+	it("does not match other models or empty input", () => {
+		for (const model of [OPUS, "openai/gpt-5:high", "inherit", "", undefined]) assert.equal(isFableModel(model), false, String(model));
+	});
+});
+
+describe("model resolution refuses Fable children", () => {
+	it("refuses a caller-passed Fable model, with or without a thinking suffix", () => {
+		for (const model of [FABLE, "claude-fable-5-2:high", "ANTHROPIC/claude-fable-5-2"]) {
+			assert.throws(() => resolveModelSelection(model, models, undefined, { origin: "explicit" }), (error: Error) => {
+				assertRefusal(error.message);
+				return true;
+			});
+		}
+	});
+	it("refuses an agent-definition Fable model", () => {
+		const primary = resolveEffectiveSubagentModel(undefined, FABLE, undefined, models, undefined, { source: "inherited" });
+		assert.throws(() => resolveModelSelection(primary, models, undefined, { origin: "configured" }), REFUSAL);
+	});
+	it("refuses a model inherited from a Fable parent", () => {
+		const primary = resolveEffectiveSubagentModel(undefined, undefined, { provider: "anthropic", id: "claude-fable-5-2" }, models);
+		assert.throws(() => resolveModelSelection(primary, models, undefined, { origin: "inherited", primaryModelFromParent: true }), REFUSAL);
+	});
+	it("still resolves non-Fable models as before", () => {
+		assert.deepEqual(resolveModelSelection(OPUS, models, undefined, { origin: "explicit" }), { model: OPUS, requestedModel: OPUS });
+		const primary = resolveEffectiveSubagentModel(undefined, undefined, { provider: "anthropic", id: "claude-opus-5" }, models);
+		assert.deepEqual(resolveModelSelection(primary, models, undefined, { origin: "inherited", primaryModelFromParent: true }), { model: OPUS });
+	});
+	it("refuses a Fable model for a Claude Code child, from the caller or the agent", () => {
+		assert.throws(() => resolveClaudeCodeOverride({ model: "claude-fable-5-2" }), REFUSAL);
+		assert.throws(() => resolveClaudeCodeOverride({ agent: { model: "claude-fable-5-2:high" } }), REFUSAL);
+		assert.deepEqual(resolveClaudeCodeOverride({ model: "opus" })?.model, "opus");
+	});
+});
+
+let tempHome = "";
+let tempProject = "";
+const originalHome = process.env.HOME;
+const originalUserProfile = process.env.USERPROFILE;
+
+function launch(params: Record<string, unknown>, parent: { provider: string; id: string } | undefined, internal = false) {
+	const executor = createSubagentExecutor({
+		pi: { events: { emit() {}, on() { return () => {}; } }, getSessionName() { return "parent"; } } as never,
+		state: createChildSafeState(),
+		config: { maxSubagentDepth: 2, control: {}, intercomBridge: {} } as never,
+		asyncByDefault: false,
+		tempArtifactsDir: tempHome,
+		getSubagentSessionRoot: () => tempHome,
+		expandTilde: (value) => value,
+		discoverAgents: (cwd, scope) => discoverAgents(cwd, scope),
+	});
+	const ctx = { ...makeMinimalCtx(tempProject), model: parent, modelRegistry: { getAvailable: () => registry, getAll: () => registry } };
+	return (internal ? executor.execute : executor.executePublic)("launch", params as never, new AbortController().signal, undefined, ctx as never);
+}
+
+const text = (result: { content: Array<{ text?: string }> }) => result.content.map((part) => part.text ?? "").join("\n");
+
+describe("subagent launches refuse Fable children before any child starts", () => {
+	beforeEach(() => {
+		tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fable-home-"));
+		tempProject = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fable-project-"));
+		process.env.HOME = tempHome;
+		process.env.USERPROFILE = tempHome;
+		const agentsDir = path.join(tempHome, ".pi", "agent", "agents");
+		fs.mkdirSync(agentsDir, { recursive: true });
+		fs.writeFileSync(path.join(agentsDir, "fabler.md"), `---\nname: fabler\ndescription: Pins Fable\nmodel: ${FABLE}\n---\nDo the task.\n`);
+	});
+	afterEach(() => {
+		if (originalHome === undefined) delete process.env.HOME;
+		else process.env.HOME = originalHome;
+		if (originalUserProfile === undefined) delete process.env.USERPROFILE;
+		else process.env.USERPROFILE = originalUserProfile;
+		fs.rmSync(tempHome, { recursive: true, force: true });
+		fs.rmSync(tempProject, { recursive: true, force: true });
+	});
+
+	it("refuses a parallel launch whole when one task passes a Fable model, naming that task", async () => {
+		const result = await launch({ async: false, workflow: "parallel", args: { tasks: [
+			{ agent: "worker", task: "A", model: OPUS },
+			{ agent: "reviewer", task: "B", model: `${FABLE}:high` },
+		] } }, { provider: "anthropic", id: "claude-opus-5" });
+		assert.equal(result.isError, true);
+		assertRefusal(text(result));
+		assert.match(text(result), /"ok":false/);
+		assert.match(text(result), /runs\.all item 1 \(agent 'reviewer'\)/);
+		assert.doesNotMatch(text(result), /item 0/);
+	});
+
+	it("refuses a parallel workflow whose children would inherit a Fable parent", async () => {
+		const result = await launch({ async: false, workflow: "parallel", args: { tasks: [{ agent: "worker", task: "A" }] } }, { provider: "anthropic", id: "claude-fable-5-2" });
+		assert.equal(result.isError, true);
+		assertRefusal(text(result));
+		assert.match(text(result), /inheriting the parent session's model/);
+	});
+
+	it("refuses a child whose agent definition names Fable", async () => {
+		const result = await launch({ async: false, workflow: "parallel", args: { tasks: [{ agent: "fabler", task: "A" }] } }, { provider: "anthropic", id: "claude-opus-5" });
+		assert.equal(result.isError, true);
+		assert.match(text(result), REFUSAL);
+		assert.match(text(result), /agent 'fabler'/);
+	});
+
+	it("refuses a single child that would inherit a Fable parent", async () => {
+		const result = await launch({ async: false, agent: "worker", task: "A" }, { provider: "anthropic", id: "claude-fable-5-2" });
+		assert.equal(result.isError, true);
+		assertRefusal(text(result));
+	});
+
+	it("refuses an internal tasks launch whole, naming the task", async () => {
+		const result = await launch({ async: false, tasks: [
+			{ agent: "worker", task: "A", model: OPUS },
+			{ agent: "worker", task: "B", model: FABLE },
+		] }, { provider: "anthropic", id: "claude-opus-5" }, true);
+		assert.equal(result.isError, true);
+		assert.match(text(result), REFUSAL);
+		assert.match(text(result), /task 1 \(agent 'worker'\)[\s\S]*No children launched/);
+	});
+});
