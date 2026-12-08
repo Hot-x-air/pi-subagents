@@ -10,6 +10,7 @@ import { createCapacityResilientJsonWriter } from "../../shared/capacity-resilie
 import { isRetryableFileSystemError, isStorageCapacityError } from "../../shared/file-system-retry.ts";
 import { reportSessionWarning } from "../../shared/session-warnings.ts";
 import { resolveEffectiveThinking, toModelInfo, type ModelInfo } from "../../shared/model-info.ts";
+import { fableChildLaunchError } from "../../shared/fable-guard.ts";
 import {
 	beginForegroundChild,
 	finishForegroundChild,
@@ -2853,7 +2854,8 @@ function canonicalizeAgentName(name: string, agents: AgentConfig[], diagnostics:
 }
 
 // Mirrors child launch: a workflow child without its own cwd/agentScope discovers agents at the workflow cwd and scope.
-function workflowValidationOptions(deps: ExecutorDeps, params: SubagentParamsLike, runtimeCwd: string, parentModelProvider: () => string | undefined): Parameters<typeof validateWorkflowScript>[1] {
+function workflowValidationOptions(deps: ExecutorDeps, params: SubagentParamsLike, runtimeCwd: string, parentModel: () => ParentModel | undefined, availableModels: () => ModelInfo[]): Parameters<typeof validateWorkflowScript>[1] {
+	const parentModelProvider = () => parentModel()?.provider;
 	const cwd = resolveRequestedCwd(runtimeCwd, params.cwd);
 	const scope = resolveExecutionAgentScope(params.agentScope);
 	const discovered = new Map<string, ReturnType<ExecutorDeps["discoverAgents"]>>();
@@ -2886,6 +2888,16 @@ function workflowValidationOptions(deps: ExecutorDeps, params: SubagentParamsLik
 			if (listedAgents) return problem;
 			listedAgents = true;
 			return [`${problem} Available agents:`, ...formatAvailableAgentLines(agents)].join("\n");
+		},
+		childModelError: ({ label, agent, model, cwd: childCwd, agentScope }) => {
+			// A child's own cwd and agentScope choose its agent, as in agentNameError; the workflow's top-level model is its default model.
+			const childScope = agentScope === undefined ? scope : resolveExecutionAgentScope(agentScope);
+			const atCwd = childCwd === undefined || resolveAgentName(agent, discover(cwd, childScope).agents).agent?.machine !== undefined
+				? cwd
+				: resolveRequestedCwd(cwd, childCwd);
+			const childAgents = discover(atCwd, childScope).agents;
+			const childModel = model ?? (typeof params.model === "string" ? params.model : undefined);
+			return fableChildLaunchError({ subject: `${label} (agent '${agent}')`, model: childModel, agent: resolveAgentName(agent, childAgents).agent, parentModel: parentModel(), availableModels });
 		},
 	};
 }
@@ -5850,7 +5862,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			})();
 		// validate checks args with the same normalization launch uses, reported beside script errors.
 		const validateWorkflowRequest = () => {
-			const validation = validateWorkflowScript(requestParams.workflowScript ?? "", workflowValidationOptions(deps, requestParams, ctx.cwd, () => resolveWorkflowParentModel()?.provider));
+			const validation = validateWorkflowScript(requestParams.workflowScript ?? "", workflowValidationOptions(deps, requestParams, ctx.cwd, () => resolveWorkflowParentModel() ?? undefined, () => ctx.modelRegistry.getAvailable().map(toModelInfo)));
 			const normalizedArgs = normalizeWorkflowArgs(requestParams.args);
 			return "error" in normalizedArgs ? { ...validation, ok: false, errors: [...validation.errors, { message: normalizedArgs.error }] } : validation;
 		};
@@ -5890,7 +5902,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			const workflowArgs = workflowArgsEvidence?.args;
 			const workflowArgsDigest = workflowArgsEvidence?.argsDigest;
 			const workflowParentModel = resolveWorkflowParentModel();
-			const workflowValidation = validateWorkflowScript(requestParams.workflowScript, workflowValidationOptions(deps, requestParams, ctx.cwd, () => workflowParentModel?.provider));
+			const workflowValidation = validateWorkflowScript(requestParams.workflowScript, workflowValidationOptions(deps, requestParams, ctx.cwd, () => workflowParentModel ?? undefined, () => ctx.modelRegistry.getAvailable().map(toModelInfo)));
 			if (!workflowValidation.ok && publicExecution) return buildWorkflowValidationResult(workflowValidation, "workflow", workflowPreflight);
 			const launchBlockingErrors = workflowValidation.errors.filter((error) => error.kind === "spawn-budget" || error.kind === "agent");
 			if (launchBlockingErrors.length > 0) {
@@ -8120,6 +8132,24 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			unknownAgentDiagnosticContext,
 		);
 		if (validationError) return validationError;
+		if (hasTasks || hasChain || (hasSingle && effectiveParams.resume === undefined)) {
+			// One Fable child refuses the whole launch before any child starts (Storm, 2026-12-08). This is also the only
+			// check for external CLI and external-job children, which never reach resolveModelSelection. A resume keeps its model.
+			const launches = hasSingle
+				? [{ label: "this child", agent: effectiveParams.agent!, model: typeof effectiveParams.model === "string" ? effectiveParams.model : undefined }]
+				: hasTasks
+				? (effectiveParams.tasks ?? []).map((task, index) => ({ label: `task ${index}`, agent: task.agent, model: task.model }))
+				: (effectiveParams.chain ?? []).flatMap((step, index) => isParallelStep(step)
+					? step.parallel.map((task, item) => ({ label: `chain step ${index} item ${item}`, agent: task.agent, model: task.model }))
+					: isDynamicParallelStep(step)
+						? [{ label: `chain step ${index}`, agent: step.parallel.agent, model: step.parallel.model }]
+						: [{ label: `chain step ${index}`, agent: (step as SequentialStep).agent, model: (step as SequentialStep).model }]);
+			const availableModels = () => ctx.modelRegistry.getAvailable().map(toModelInfo);
+			for (const launch of launches) {
+				const fableError = fableChildLaunchError({ subject: `${launch.label} (agent '${launch.agent}')`, model: launch.model, agent: agents.find((agent) => agent.name === launch.agent), parentModel: requestParentModel, availableModels });
+				if (fableError) return buildRequestedModeError(effectiveParams, `${fableError} No children launched.`);
+			}
+		}
 
 		const foregroundMode: "single" | "parallel" | "chain" = hasChain ? "chain" : hasTasks ? "parallel" : "single";
 		const requestedSpawns = countRequestedSubagentSpawns(effectiveParams, deps.config);
