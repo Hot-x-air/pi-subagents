@@ -153,6 +153,14 @@ describe("subagent launches refuse Fable children before any child starts", () =
 		assertRefusal(text(result));
 	});
 
+	it("refuses an external CLI child given a Fable model, and still inherits nothing for it", async () => {
+		const refused = await launch({ agent: "claude-code", task: "A", model: "claude-fable-5-2" }, { provider: "anthropic", id: "claude-opus-5" });
+		assert.equal(refused.isError, true);
+		assert.match(text(refused), /Fable subagents are not allowed \(Storm, 2026-12-08\): this child \(agent 'claude-code'\)/);
+		const validated = await launch({ action: "validate", workflowScript: 'return runs.run("a", { agent: "claude-code", task: "A" });' }, { provider: "anthropic", id: "claude-fable-5-2" });
+		assert.doesNotMatch(text(validated), REFUSAL, "an external CLI child does not inherit the parent's Fable model");
+	});
+
 	it("refuses an internal tasks launch whole, naming the task", async () => {
 		const result = await launch({ async: false, tasks: [
 			{ agent: "worker", task: "A", model: OPUS },

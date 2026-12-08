@@ -7787,9 +7787,12 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			unknownAgentDiagnosticContext,
 		);
 		if (validationError) return validationError;
-		if (hasTasks || hasChain) {
-			// One Fable child refuses the whole launch before any child starts (Storm, 2026-12-08).
-			const launches = hasTasks
+		if (hasTasks || hasChain || (hasSingle && effectiveParams.resume === undefined)) {
+			// One Fable child refuses the whole launch before any child starts (Storm, 2026-12-08). This is also the only
+			// check for external CLI and external-job children, which never reach resolveModelSelection. A resume keeps its model.
+			const launches = hasSingle
+				? [{ label: "this child", agent: effectiveParams.agent!, model: typeof effectiveParams.model === "string" ? effectiveParams.model : undefined }]
+				: hasTasks
 				? (effectiveParams.tasks ?? []).map((task, index) => ({ label: `task ${index}`, agent: task.agent, model: task.model }))
 				: (effectiveParams.chain ?? []).flatMap((step, index) => isParallelStep(step)
 					? step.parallel.map((task, item) => ({ label: `chain step ${index} item ${item}`, agent: task.agent, model: task.model }))
