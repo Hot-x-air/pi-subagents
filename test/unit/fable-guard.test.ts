@@ -8,7 +8,7 @@ import { createChildSafeState } from "../../src/extension/fanout-child.ts";
 import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
 import { resolveClaudeCodeOverride } from "../../src/runs/shared/claude-code-adapter.ts";
 import { resolveEffectiveSubagentModel, resolveModelSelection } from "../../src/runs/shared/model-resolution.ts";
-import { fableRefusal, isFableModel } from "../../src/shared/fable-guard.ts";
+import { fableChildLaunchError, fableRefusal, isFableModel } from "../../src/shared/fable-guard.ts";
 import { makeMinimalCtx } from "../support/helpers.ts";
 
 const FABLE = "anthropic/claude-fable-5-2";
@@ -48,6 +48,22 @@ describe("fableRefusal", () => {
 		assert.match(message, /Valid choices: zeta\/b, alpha\/a, beta\/m00,/);
 		assert.match(message, /and 7 more \(subagent action "models" lists them all\)\.$/);
 		assert.doesNotMatch(message.slice(message.indexOf("Valid choices")), /fable/i);
+	});
+});
+
+describe("fableChildLaunchError", () => {
+	const fabler = { model: FABLE };
+	const opusAgent = { model: OPUS };
+	it("treats an explicit inherit as the parent's model, as launch does", () => {
+		assert.equal(fableChildLaunchError({ subject: "c", model: "inherit", agent: fabler, parentModel: { provider: "anthropic", id: "claude-opus-5" } }), undefined);
+		assert.match(fableChildLaunchError({ subject: "c", model: "inherit", agent: opusAgent, parentModel: { provider: "anthropic", id: "claude-fable-5-2" } }) ?? "", REFUSAL);
+		assert.match(fableChildLaunchError({ subject: "c", agent: fabler, parentModel: { provider: "anthropic", id: "claude-opus-5" } }) ?? "", REFUSAL);
+		assert.equal(fableChildLaunchError({ subject: "c", agent: opusAgent, parentModel: { provider: "anthropic", id: "claude-fable-5-2" } }), undefined);
+	});
+	it("ignores subagents.defaultModel for an external CLI child, which never uses it", () => {
+		const external = { model: FABLE, modelSource: { type: "subagents.defaultModel" }, runner: { type: "external-cli" } };
+		assert.equal(fableChildLaunchError({ subject: "c", agent: external }), undefined);
+		assert.match(fableChildLaunchError({ subject: "c", agent: { ...external, modelSource: undefined } }) ?? "", REFUSAL);
 	});
 });
 
@@ -159,6 +175,22 @@ describe("subagent launches refuse Fable children before any child starts", () =
 		assert.match(text(refused), /Fable subagents are not allowed \(Storm, 2026-12-08\): this child \(agent 'claude-code'\)/);
 		const validated = await launch({ action: "validate", workflowScript: 'return runs.run("a", { agent: "claude-code", task: "A" });' }, { provider: "anthropic", id: "claude-fable-5-2" });
 		assert.doesNotMatch(text(validated), REFUSAL, "an external CLI child does not inherit the parent's Fable model");
+	});
+
+	it("refuses runs.run and runs.lanes children before launch, naming them", async () => {
+		const single = text(await launch({ async: false, workflowScript: `return runs.run("plan", { agent: "worker", task: "A", model: "${FABLE}" });` }, { provider: "anthropic", id: "claude-opus-5" }));
+		assert.match(single, /runs\.run 'plan' \(agent 'worker'\)/);
+		assert.match(single, REFUSAL);
+		const lanes = text(await launch({ async: false, workflowScript: `return runs.lanes([{ key: "a", stages: [{ agent: "worker", task: "A", model: "${OPUS}" }, { agent: "fabler", task: "B" }] }]);` }, { provider: "anthropic", id: "claude-opus-5" }));
+		assert.match(lanes, /runs\.lanes lane 0 stage 1 \(agent 'fabler'\), through its agent definition/);
+	});
+
+	it("checks a child with its own cwd, and uses the workflow's top-level model as the children's default", async () => {
+		const withCwd = await launch({ async: false, workflow: "parallel", args: { tasks: [{ agent: "worker", task: "A", model: OPUS }, { agent: "worker", task: "B", cwd: "." }] } }, { provider: "anthropic", id: "claude-fable-5-2" });
+		assert.match(text(withCwd), /runs\.all item 1 \(agent 'worker'\), inheriting the parent session's model/);
+		const script = 'return runs.run("a", { agent: "worker", task: "A" });';
+		assert.doesNotMatch(text(await launch({ action: "validate", model: OPUS, workflowScript: script }, { provider: "anthropic", id: "claude-fable-5-2" })), REFUSAL);
+		assert.match(text(await launch({ action: "validate", model: FABLE, workflowScript: script }, { provider: "anthropic", id: "claude-opus-5" })), REFUSAL);
 	});
 
 	it("refuses an internal tasks launch whole, naming the task", async () => {

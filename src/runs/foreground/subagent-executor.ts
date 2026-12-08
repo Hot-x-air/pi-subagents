@@ -2691,9 +2691,13 @@ function workflowValidationOptions(deps: ExecutorDeps, params: SubagentParamsLik
 			listedAgents = true;
 			return [`${problem} Available agents:`, ...formatAvailableAgentLines(agents)].join("\n");
 		},
-		childModelError: ({ label, agent, model }) => {
-			discovered ??= deps.discoverAgents(cwd, scope, parentModelProvider());
-			return fableChildLaunchError({ subject: `${label} (agent '${agent}')`, model, agent: resolveAgentName(agent, discovered.agents).agent, parentModel: parentModel(), availableModels: availableModels() });
+		childModelError: ({ label, agent, model, cwd: childCwd, agentScope }) => {
+			// A child's own cwd and agentScope choose its agent; the workflow's top-level model is its default model.
+			const childAgents = childCwd === undefined && agentScope === undefined
+				? (discovered ??= deps.discoverAgents(cwd, scope, parentModelProvider())).agents
+				: deps.discoverAgents(resolveRequestedCwd(cwd, childCwd), resolveExecutionAgentScope(agentScope ?? params.agentScope), parentModelProvider()).agents;
+			const childModel = model ?? (typeof params.model === "string" ? params.model : undefined);
+			return fableChildLaunchError({ subject: `${label} (agent '${agent}')`, model: childModel, agent: resolveAgentName(agent, childAgents).agent, parentModel: parentModel(), availableModels });
 		},
 	};
 }
@@ -7799,7 +7803,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					: isDynamicParallelStep(step)
 						? [{ label: `chain step ${index}`, agent: step.parallel.agent, model: step.parallel.model }]
 						: [{ label: `chain step ${index}`, agent: (step as SequentialStep).agent, model: (step as SequentialStep).model }]);
-			const availableModels = ctx.modelRegistry.getAvailable().map(toModelInfo);
+			const availableModels = () => ctx.modelRegistry.getAvailable().map(toModelInfo);
 			for (const launch of launches) {
 				const fableError = fableChildLaunchError({ subject: `${launch.label} (agent '${launch.agent}')`, model: launch.model, agent: agents.find((agent) => agent.name === launch.agent), parentModel: requestParentModel, availableModels });
 				if (fableError) return buildRequestedModeError(effectiveParams, `${fableError} No children launched.`);

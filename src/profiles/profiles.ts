@@ -419,7 +419,8 @@ function buildProfileFile(models: { cheap: string; medium: string; strong: strin
 }
 
 function catalogModelIsUsable(model: ProviderModelCatalogModel): boolean {
-	return model.observed.availableInRegistry && model.observed.probe.status !== "unavailable" && model.observed.probe.status !== "auth" && model.observed.probe.status !== "timeout" && model.observed.probe.status !== "error";
+	// A profile must never pin an agent to a Fable model (Storm, 2026-12-08).
+	return !isFableModel(model.fullId) && model.observed.availableInRegistry && model.observed.probe.status !== "unavailable" && model.observed.probe.status !== "auth" && model.observed.probe.status !== "timeout" && model.observed.probe.status !== "error";
 }
 
 function modelUsesHeuristicClassification(model: ProviderModelCatalogModel): boolean {

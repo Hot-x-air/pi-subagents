@@ -44,7 +44,7 @@ export interface WorkflowScriptValidationOptions {
 	/** Returns why launch-time resolution would reject this literal child agent name. */
 	agentNameError?: (name: string) => string | undefined;
 	/** Returns why launch would refuse this literal child's model (Fable, Storm 2026-12-08); `model` is undefined when the child names none. */
-	childModelError?: (child: { label: string; agent: string; model?: string }) => string | undefined;
+	childModelError?: (child: { label: string; agent: string; model?: string; cwd?: string; agentScope?: string }) => string | undefined;
 }
 
 export interface WorkflowScriptChildResult {
@@ -976,9 +976,11 @@ function validateStaticChildModels(call: AstNode, childModelError: NonNullable<W
 		const agent = literalString(fields.get("agent"));
 		const model = fields.has("model") ? literalString(fields.get("model")) : undefined;
 		if (!readable || agent === undefined || (fields.has("model") && model === undefined)) continue;
-		// Without its own model the child inherits through an agent or a parent that cwd, agentScope or resume can change.
-		if (model === undefined && (fields.has("cwd") || fields.has("agentScope") || fields.has("resume"))) continue;
-		const error = childModelError({ label: child.label, agent, ...(model !== undefined ? { model } : {}) });
+		const cwd = literalString(fields.get("cwd"));
+		const agentScope = literalString(fields.get("agentScope"));
+		// Without its own model a resumed child keeps its stored model, and a non-literal cwd or agentScope hides its agent.
+		if (model === undefined && (fields.has("resume") || (fields.has("cwd") && cwd === undefined) || (fields.has("agentScope") && agentScope === undefined))) continue;
+		const error = childModelError({ label: child.label, agent, ...(model !== undefined ? { model } : {}), ...(cwd !== undefined ? { cwd } : {}), ...(agentScope !== undefined ? { agentScope } : {}) });
 		if (error) errors.push({ kind: "agent", message: error, ...nodeLocation(child.params) });
 	}
 	return errors;
