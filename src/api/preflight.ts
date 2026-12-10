@@ -356,7 +356,8 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 		context,
 		orchestratorTarget: input.orchestratorTarget ?? PREFLIGHT_ORCHESTRATOR_TARGET,
 	});
-	if (bridge.active && bridge.interpolatesOrchestratorTarget && input.orchestratorTarget === undefined) {
+	const bridgeApplies = bridge.active && definitionAgent.runner?.type !== "external-job";
+	if (bridgeApplies && bridge.interpolatesOrchestratorTarget && input.orchestratorTarget === undefined) {
 		diagnostics.push({ code: "host_required", severity: "host-required", message: "The intercomBridge instruction file names the supervisor session; supply orchestratorTarget to bind the exact child prompt." });
 	}
 	const agent = applyIntercomBridgeToAgent(definitionAgent, bridge);
@@ -564,7 +565,7 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 			...(toolPlan.capabilityCeiling ? { capabilityCeiling: toolPlan.capabilityCeiling } : {}),
 			...(toolPlan.capabilityAudit ? { capabilityAudit: toolPlan.capabilityAudit } : {}),
 		},
-		intercomBridge: bridge.active && bridge.mode !== "off" ? { active: true, mode: bridge.mode } : { active: false, mode: bridge.mode },
+		intercomBridge: bridgeApplies && bridge.mode !== "off" ? { active: true, mode: bridge.mode } : { active: false, mode: bridge.mode },
 		roots: {
 			cwd: effectiveCwd,
 			...(sessionRoot ? { sessionRoot } : {}),

@@ -948,6 +948,38 @@ Project prompt.
 		assert.notEqual(withTarget.contract.launchContractDigest, withoutTarget.contract.launchContractDigest);
 	});
 
+	it("does not require a supervisor target or activate the bridge for an external job", async () => {
+		const cwd = path.join(tempDir, "bridge-external-job-repo");
+		fs.mkdirSync(cwd, { recursive: true });
+		writeAgent(path.join(cwd, ".pi", "agents", "worker.md"), `---
+name: worker
+description: External job worker
+runner:
+  type: external-job
+  provider: surf-oracle
+  options:
+    tier: pro
+async: true
+---
+Project prompt.
+`);
+		const instructionFile = path.join(tempDir, "bridge-external-job.md");
+		fs.writeFileSync(instructionFile, "Custom bridge for {orchestratorTarget}\n", "utf-8");
+		const result = await resolveSubagentLaunchContract({
+			agent: "worker",
+			cwd,
+			task: "Inspect",
+			intercomBridge: { mode: "always", instructionFile },
+		});
+
+		assert.equal(result.ok, true);
+		if (!result.ok) return;
+		assert.deepEqual({
+			bridge: result.contract.intercomBridge,
+			requiresTarget: result.contract.diagnostics.some((diagnostic) => diagnostic.code === "host_required" && /orchestratorTarget/.test(diagnostic.message)),
+		}, { bridge: { mode: "always", active: false }, requiresTarget: false });
+	});
+
 	it("fails closed for an invalid intercomBridge override", async () => {
 		const cwd = path.join(tempDir, "bridge-invalid-repo");
 		fs.mkdirSync(cwd, { recursive: true });
