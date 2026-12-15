@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A delegate that reports a required save path was not written is a failed run, not a success. Runtime output capture no longer tells the child to ignore a save path named in the task or in a brief the task tells it to follow.
+
 ### Added
 
 - External-job providers may expose an optional `stop(providerJobId)`. When a running external-job subagent is stopped, the runner now asks the provider to end its job and records the returned state on the step. If the provider has no `stop` or its stop fails, the step's external job gets `failureCode: "stop-failed"` and the stopped step's text says the job may still be running and why. External-job runners now report `stop=true` in their capabilities.

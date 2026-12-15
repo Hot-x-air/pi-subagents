@@ -504,7 +504,7 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 			);
 
 			assert.equal(result.isError, undefined, result.content[0]?.text ?? "workflow failed");
-			assert.doesNotMatch(readCallArgs().join("\n"), /This path is authoritative for this run/);
+			assert.doesNotMatch(readCallArgs().join("\n"), /This path is authoritative for runtime capture/);
 		}
 
 		mockPi.onCall({ output: "Agent report" });
@@ -520,7 +520,7 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 		assert.equal(configured.isError, undefined, configured.content[0]?.text ?? "workflow failed");
 		const configuredTask = readCallArgs().join("\n");
 		assert.match(configuredTask, new RegExp(escapeRegExp(configuredPath)));
-		assert.match(configuredTask, /This path is authoritative for this run/);
+		assert.match(configuredTask, /This path is authoritative for runtime capture/);
 		assert.equal(fs.readFileSync(configuredPath, "utf-8"), "Agent report");
 	});
 
@@ -867,7 +867,7 @@ Answer only from the supplied synthetic text.
 		);
 
 		assert.equal(result.isError, undefined, result.content[0]?.text ?? "workflow failed");
-		assert.doesNotMatch(readCallArgs().join("\n"), /This path is authoritative for this run/);
+		assert.doesNotMatch(readCallArgs().join("\n"), /This path is authoritative for runtime capture/);
 	});
 
 	it("consumes one exact host-only workflow child permit before spawn", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {

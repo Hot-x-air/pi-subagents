@@ -17,7 +17,7 @@ import { closeSteerInbox, closeStopInbox, consumeInterruptRequest, consumeSteerR
 import { appendJsonl as appendRawJsonl, formatOutputArtifactContent, getArtifactPaths, writeArtifact, writeMetadata } from "../../shared/artifacts.ts";
 import { PI_CODING_AGENT_PACKAGE, resolveInstalledPiPackageRoot } from "../shared/pi-spawn.ts";
 import { preflightLaunchCwd } from "../shared/launch-cwd.ts";
-import { captureSingleOutputSnapshot, extractChildWrittenOutput, finalizeSingleOutput, formatSavedOutputReference, injectSingleOutputInstruction, isSettlementFatalOutputError, resolveSingleOutput, type SingleOutputSnapshot } from "../shared/single-output.ts";
+import { captureSingleOutputSnapshot, extractChildWrittenOutput, finalizeSingleOutput, formatSavedOutputReference, injectSingleOutputInstruction, isSettlementFatalOutputError, missingWriteFailureMessage, resolveSingleOutput, type SingleOutputSnapshot } from "../shared/single-output.ts";
 import { timedOutRunSummary } from "../shared/partial-output.ts";
 import { runSetupCommand } from "../shared/worktree-setup-command.ts";
 import {
@@ -1476,7 +1476,11 @@ export async function runSingleStepInner(
 		: undefined;
 	const acceptanceFailure = effectiveAcceptance ? acceptanceFailureMessage(effectiveAcceptance) : undefined;
 	const acceptanceCanFailRun = acceptanceFailure && effectiveAcceptance?.explicit && (finalResult?.exitCode ?? 1) === 0 && !finalResult?.interrupted && !timedOutAfterAcceptance && !stoppedAfterAcceptance && !isAgentContract(step.agentContract);
-	const effectiveFinalExitCode = timedOutAfterAcceptance || stoppedAfterAcceptance ? 1 : acceptanceCanFailRun ? 1 : finalResult?.exitCode ?? 1;
+	const missingWrite = !timedOutAfterAcceptance && !stoppedAfterAcceptance
+		? missingWriteFailureMessage(finalResult?.finalOutput) ?? missingWriteFailureMessage(outputForSummary)
+		: undefined;
+	const missingWriteFailsRun = Boolean(missingWrite) && (finalResult?.exitCode ?? 1) === 0;
+	const effectiveFinalExitCode = timedOutAfterAcceptance || stoppedAfterAcceptance ? 1 : acceptanceCanFailRun || missingWriteFailsRun ? 1 : finalResult?.exitCode ?? 1;
 	// A passing typed gate supplies the structured output for runs that have no
 	// outputSchema of their own; preflight rejects the combination.
 	const typedGate = typedVerifyOutput(effectiveAcceptance);
@@ -1491,8 +1495,11 @@ export async function runSingleStepInner(
 			: acceptanceCanFailRun
 					? (finalResult?.error ? `${finalResult.error}\n${acceptanceFailure}` : acceptanceFailure)
 					: finalResult?.error ?? (intercomDetachReceipt ? INTERCOM_DETACH_RECEIPT : undefined);
+	const baseFinalErrorWithWrite = missingWrite && !String(baseFinalError ?? "").includes(missingWrite)
+		? (baseFinalError ? `${baseFinalError}\n${missingWrite}` : missingWrite)
+		: baseFinalError;
 	const effectiveFinalError = formatChildFailureDiagnostic({
-		error: baseFinalError,
+		error: baseFinalErrorWithWrite,
 		afterCompactionSettlement: effectiveFinalExitCode !== 0 ? finalResult?.afterCompactionSettlement : undefined,
 		abortRecoveryDiagnostic: effectiveFinalExitCode !== 0 ? finalResult?.abortRecoveryDiagnostic : undefined,
 		requiredOutput: effectiveFinalExitCode !== 0 ? finalResult?.effects?.settlementDiagnostic?.requiredOutput : undefined,
