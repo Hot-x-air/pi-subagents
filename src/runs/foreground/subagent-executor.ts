@@ -450,6 +450,45 @@ function rememberParentModel(state: { currentSessionId?: string | null; lastPare
 	return parentModel ?? state.lastParentModel;
 }
 
+/**
+ * Resolve a gascity virtual model to a physical model using the parent session's ModelRuntime.
+ * Gas City seats run on virtual models (provider "gascity") registered by the gc-virtual-models.js overlay.
+ * Child Pi processes don't load this overlay, so we must resolve the virtual model to a physical
+ * model before passing it as parentModel to the child.
+ */
+async function resolveGascityVirtualModel(parentModel: ParentModel, modelRegistry: any): Promise<ParentModel> {
+	if (parentModel.provider !== "gascity") return parentModel;
+	try {
+		// Access the internal ModelRuntime via the ModelRegistry's private runtime field.
+		// ModelRegistry wraps ModelRuntime and exposes it as a private `runtime` property.
+		const runtime = (modelRegistry as any).runtime;
+		if (!runtime || typeof runtime.resolveModel !== "function") {
+			console.warn("[pi-subagents] ModelRuntime.resolveModel not available; cannot resolve gascity virtual model");
+			return parentModel;
+		}
+		// Find the virtual model in the catalog.
+		const virtualModel = modelRegistry.find(parentModel.provider, parentModel.id);
+		if (!virtualModel) {
+			console.warn(`[pi-subagents] Virtual model ${parentModel.provider}/${parentModel.id} not found in catalog`);
+			return parentModel;
+		}
+		// Resolve the virtual model to a physical model. Use a minimal request context.
+		// reason: "direct" because this is not a user-facing request.
+		const resolved = await runtime.resolveModel(virtualModel, [], {
+			reason: "direct",
+			thinkingLevel: "off",
+		});
+		if (resolved?.model?.provider && resolved.model.id) {
+			console.log(`[pi-subagents] Resolved gascity virtual model ${parentModel.provider}/${parentModel.id} to ${resolved.model.provider}/${resolved.model.id}`);
+			return { provider: resolved.model.provider, id: resolved.model.id };
+		}
+	} catch (error) {
+		console.warn(`[pi-subagents] Failed to resolve gascity virtual model ${parentModel.provider}/${parentModel.id}:`, error instanceof Error ? error.message : String(error));
+	}
+	// If resolution fails, return the original virtual model (will fail loudly in child)
+	return parentModel;
+}
+
 interface ExecutorDeps {
 	pi: ExtensionAPI;
 	parentWake?: Pick<ExtensionAPI, "sendMessage">;
@@ -5593,17 +5632,27 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		if (capacityOverrideError) return buildRequestedModeError(requestParams, capacityOverrideError);
 		let workflowPreflight: import("../../shared/types.ts").WorkflowPreflight | undefined;
 		// Only workflow requests read the session here; other actions (for example doctor) must not.
-		const resolveWorkflowParentModel = () => parentModelOverride !== undefined
-			? parentModelOverride
-			: (() => {
-				const currentParentModel = normalizeParentModel(ctx.model);
-				return (preserveActiveSession
-					? currentParentModel
-					: rememberParentModel(deps.state, resolveCurrentSessionId(ctx.sessionManager), currentParentModel)) ?? null;
-			})();
+		const resolveWorkflowParentModel = async () => {
+			if (parentModelOverride !== undefined) return parentModelOverride;
+			const currentParentModel = normalizeParentModel(ctx.model);
+			const remembered = preserveActiveSession
+				? currentParentModel
+				: rememberParentModel(deps.state, resolveCurrentSessionId(ctx.sessionManager), currentParentModel);
+			if (!remembered) return null;
+			// Resolve gascity virtual models to physical models before passing to child.
+			return await resolveGascityVirtualModel(remembered, ctx.modelRegistry);
+		};
 		// validate checks args with the same normalization launch uses, reported beside script errors.
+		// Validation reads the unresolved parent model: it only needs the Fable check, not the gascity resolution.
+		const validationParentModel = (): ParentModel | undefined => {
+			if (parentModelOverride !== undefined) return parentModelOverride ?? undefined;
+			const currentParentModel = normalizeParentModel(ctx.model);
+			return (preserveActiveSession
+				? currentParentModel
+				: rememberParentModel(deps.state, resolveCurrentSessionId(ctx.sessionManager), currentParentModel)) ?? undefined;
+		};
 		const validateWorkflowRequest = () => {
-			const validation = validateWorkflowScript(requestParams.workflowScript ?? "", workflowValidationOptions(deps, requestParams, ctx.cwd, () => resolveWorkflowParentModel() ?? undefined, () => ctx.modelRegistry.getAvailable().map(toModelInfo)));
+			const validation = validateWorkflowScript(requestParams.workflowScript ?? "", workflowValidationOptions(deps, requestParams, ctx.cwd, validationParentModel, () => ctx.modelRegistry.getAvailable().map(toModelInfo)));
 			const normalizedArgs = normalizeWorkflowArgs(requestParams.args);
 			return "error" in normalizedArgs ? { ...validation, ok: false, errors: [...validation.errors, { message: normalizedArgs.error }] } : validation;
 		};
@@ -5638,11 +5687,14 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			if (typeof consumed === "string") return buildRequestedModeError(requestParams, consumed);
 			workflowResource = { permit: workflowResourcePermit, ...consumed };
 		}
+		// Resolve parent model for workflow requests (async, only when needed).
+		let resolvedWorkflowParentModel: ParentModel | null = null;
 		if (requestParams.workflowScript !== undefined && normalizedAction === undefined) {
+			resolvedWorkflowParentModel = await resolveWorkflowParentModel();
 			const workflowArgsEvidence = requestParams.args === undefined ? undefined : { args: requestParams.args, argsDigest: stableJsonDigest(requestParams.args) };
 			const workflowArgs = workflowArgsEvidence?.args;
 			const workflowArgsDigest = workflowArgsEvidence?.argsDigest;
-			const workflowParentModel = resolveWorkflowParentModel();
+			const workflowParentModel = resolvedWorkflowParentModel;
 			const workflowValidation = validateWorkflowScript(requestParams.workflowScript, workflowValidationOptions(deps, requestParams, ctx.cwd, () => workflowParentModel ?? undefined, () => ctx.modelRegistry.getAvailable().map(toModelInfo)));
 			if (!workflowValidation.ok && publicExecution) return buildWorkflowValidationResult(workflowValidation, "workflow", workflowPreflight);
 			const launchBlockingErrors = workflowValidation.errors.filter((error) => error.kind === "spawn-budget" || error.kind === "agent");
@@ -7013,6 +7065,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		} catch (error) {
 			if (action?.toLowerCase() !== "doctor" && action?.toLowerCase() !== "guide") throw error;
 			requestParentModel = normalizeParentModel(ctx.model);
+		}
+		// Resolve gascity virtual models to physical models before passing to child.
+		if (requestParentModel) {
+			requestParentModel = await resolveGascityVirtualModel(requestParentModel, ctx.modelRegistry);
 		}
 		if (action) {
 			if (action === "worktree.cleanup") {

@@ -10,6 +10,7 @@ import {
 	finalizeSingleOutput,
 	formatSavedOutputReference,
 	injectSingleOutputInstruction,
+	missingWriteFailureMessage,
 	isSettlementFatalOutputError,
 	normalizeSingleOutputOverride,
 	requestedOutputPathFromTask,
@@ -86,8 +87,9 @@ describe("injectSingleOutputInstruction", () => {
 	it("appends direct-write instructions for mutation-capable agents", () => {
 		const output = injectSingleOutputInstruction("Analyze this", "/tmp/report.md", { tools: ["read", "write"] });
 		assert.match(output, /Write your findings to exactly this path: \/tmp\/report.md/);
-		assert.match(output, /This path is authoritative for this run\./);
-		assert.match(output, /Ignore any other output filename or output path mentioned elsewhere/);
+		assert.match(output, /This path is authoritative for runtime capture\./);
+		assert.match(output, /Ignore output filenames that appear only in the system prompt/);
+		assert.match(output, /A save path named in the task, or in a brief the task tells you to follow, is still required/);
 	});
 
 	it("tells read-only agents, including the bundled reviewer profile, to return the artifact for runtime persistence", () => {
@@ -370,5 +372,13 @@ describe("isSettlementFatalOutputError", () => {
 	it("does not report error when output was successfully saved", () => {
 		assert.equal(isSettlementFatalOutputError({ savedPath: "/tmp/out.md" }, "file-only"), false);
 		assert.equal(isSettlementFatalOutputError({ savedPath: "/tmp/out.md" }, "inline"), false);
+	});
+});
+
+describe("missingWriteFailureMessage", () => {
+	it("fails a run whose child reports the required file was not written", () => {
+		const message = missingWriteFailureMessage("The brief's path `work/skill-evals/terms/pptx.md` was not written, because the run's output-path rule replaces it.");
+		assert.match(message ?? "", /Missing write/);
+		assert.equal(missingWriteFailureMessage("Saved the short-list to `C:/Users/Storm/work/skill-evals/terms/pdf.md`."), undefined);
 	});
 });
