@@ -5632,27 +5632,17 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		if (capacityOverrideError) return buildRequestedModeError(requestParams, capacityOverrideError);
 		let workflowPreflight: import("../../shared/types.ts").WorkflowPreflight | undefined;
 		// Only workflow requests read the session here; other actions (for example doctor) must not.
-		const resolveWorkflowParentModel = async () => {
-			if (parentModelOverride !== undefined) return parentModelOverride;
-			const currentParentModel = normalizeParentModel(ctx.model);
-			const remembered = preserveActiveSession
-				? currentParentModel
-				: rememberParentModel(deps.state, resolveCurrentSessionId(ctx.sessionManager), currentParentModel);
-			if (!remembered) return null;
-			// Resolve gascity virtual models to physical models before passing to child.
-			return await resolveGascityVirtualModel(remembered, ctx.modelRegistry);
-		};
+		const resolveWorkflowParentModel = () => parentModelOverride !== undefined
+			? parentModelOverride
+			: (() => {
+				const currentParentModel = normalizeParentModel(ctx.model);
+				return (preserveActiveSession
+					? currentParentModel
+					: rememberParentModel(deps.state, resolveCurrentSessionId(ctx.sessionManager), currentParentModel)) ?? null;
+			})();
 		// validate checks args with the same normalization launch uses, reported beside script errors.
-		// Validation reads the unresolved parent model: it only needs the Fable check, not the gascity resolution.
-		const validationParentModel = (): ParentModel | undefined => {
-			if (parentModelOverride !== undefined) return parentModelOverride ?? undefined;
-			const currentParentModel = normalizeParentModel(ctx.model);
-			return (preserveActiveSession
-				? currentParentModel
-				: rememberParentModel(deps.state, resolveCurrentSessionId(ctx.sessionManager), currentParentModel)) ?? undefined;
-		};
 		const validateWorkflowRequest = () => {
-			const validation = validateWorkflowScript(requestParams.workflowScript ?? "", workflowValidationOptions(deps, requestParams, ctx.cwd, validationParentModel, () => ctx.modelRegistry.getAvailable().map(toModelInfo)));
+			const validation = validateWorkflowScript(requestParams.workflowScript ?? "", workflowValidationOptions(deps, requestParams, ctx.cwd, () => resolveWorkflowParentModel() ?? undefined, () => ctx.modelRegistry.getAvailable().map(toModelInfo)));
 			const normalizedArgs = normalizeWorkflowArgs(requestParams.args);
 			return "error" in normalizedArgs ? { ...validation, ok: false, errors: [...validation.errors, { message: normalizedArgs.error }] } : validation;
 		};
@@ -5687,14 +5677,21 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			if (typeof consumed === "string") return buildRequestedModeError(requestParams, consumed);
 			workflowResource = { permit: workflowResourcePermit, ...consumed };
 		}
-		// Resolve parent model for workflow requests (async, only when needed).
-		let resolvedWorkflowParentModel: ParentModel | null = null;
 		if (requestParams.workflowScript !== undefined && normalizedAction === undefined) {
-			resolvedWorkflowParentModel = await resolveWorkflowParentModel();
 			const workflowArgsEvidence = requestParams.args === undefined ? undefined : { args: requestParams.args, argsDigest: stableJsonDigest(requestParams.args) };
 			const workflowArgs = workflowArgsEvidence?.args;
 			const workflowArgsDigest = workflowArgsEvidence?.argsDigest;
-			const workflowParentModel = resolvedWorkflowParentModel;
+			const workflowParentModel = resolveWorkflowParentModel();
+			// A gascity virtual model is registered only by the seat overlay, which a child Pi process does
+			// not load, so resolve it to a physical model before a child inherits it. Resolve lazily: the
+			// async job must register before this launch yields, or a watcher started right after it sees no demand.
+			let workflowChildParentModelPromise: Promise<ParentModel | null> | undefined;
+			const workflowChildParentModel = () => {
+				workflowChildParentModelPromise ??= workflowParentModel
+					? resolveGascityVirtualModel(workflowParentModel, ctx.modelRegistry)
+					: Promise.resolve(null);
+				return workflowChildParentModelPromise;
+			};
 			const workflowValidation = validateWorkflowScript(requestParams.workflowScript, workflowValidationOptions(deps, requestParams, ctx.cwd, () => workflowParentModel ?? undefined, () => ctx.modelRegistry.getAvailable().map(toModelInfo)));
 			if (!workflowValidation.ok && publicExecution) return buildWorkflowValidationResult(workflowValidation, "workflow", workflowPreflight);
 			const launchBlockingErrors = workflowValidation.errors.filter((error) => error.kind === "spawn-budget" || error.kind === "agent");
@@ -6644,7 +6641,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 											status: step.status,
 											heartbeat: { status: step.status, ...(childPhase ? { phase: childPhase } : {}) },
 										});
-									}, ctx, preserveActiveSession, workflowParentModel);
+									}, ctx, preserveActiveSession, await workflowChildParentModel());
 								});
 								workflowResults.push(...result.details.results);
 								for (const childResult of result.details.results) {
@@ -6676,7 +6673,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 								}
 								return child;
 							},
-							status: async (keyOrRunId, workflowSignal) => workflowChildResult(keyOrRunId, await execute(randomUUID(), { action: "status", id: keyOrRunId }, workflowSignal, undefined, ctx, preserveActiveSession, workflowParentModel)),
+							status: async (keyOrRunId, workflowSignal) => workflowChildResult(keyOrRunId, await execute(randomUUID(), { action: "status", id: keyOrRunId }, workflowSignal, undefined, ctx, preserveActiveSession, await workflowChildParentModel())),
 							resolveResume: (reference, _signal, index) => resolveWorkflowResume(reference, deps, ctx.sessionManager.getSessionFile() ?? null, index),
 							steer: (key, message, options, workflowSignal) => steerWorkflowChildByKey({ state: deps.state, workflowRunId, key, message, options, signal: workflowSignal, resolveRunId: () => workflowChildRunIds.get(key) }),
 						});
@@ -6938,7 +6935,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 									status: progressStatus,
 									heartbeat: { status: progressStatus, ...(childPhase ? { phase: childPhase } : {}) },
 								});
-							}, ctx, preserveActiveSession, workflowParentModel);
+							}, ctx, preserveActiveSession, await workflowChildParentModel());
 						});
 						workflowResults.push(...result.details.results);
 						for (const childResult of result.details.results) {
@@ -6960,7 +6957,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						});
 						return child;
 					},
-					status: async (keyOrRunId, workflowSignal) => workflowChildResult(keyOrRunId, await execute(randomUUID(), { action: "status", id: keyOrRunId }, workflowSignal, undefined, ctx, preserveActiveSession, workflowParentModel)),
+					status: async (keyOrRunId, workflowSignal) => workflowChildResult(keyOrRunId, await execute(randomUUID(), { action: "status", id: keyOrRunId }, workflowSignal, undefined, ctx, preserveActiveSession, await workflowChildParentModel())),
 					resolveResume: (reference, _signal, index) => resolveWorkflowResume(reference, deps, ctx.sessionManager.getSessionFile() ?? null, index),
 					steer: (key, message, options, workflowSignal) => steerWorkflowChildByKey({ state: deps.state, workflowRunId: foregroundWorkflowRunId, key, message, options, signal: workflowSignal, resolveRunId: () => workflowChildRunIds.get(key) }),
 				});
