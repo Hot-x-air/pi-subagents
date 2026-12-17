@@ -70,7 +70,7 @@ import { formatChildToolDiagnostic } from "../shared/tool-availability.ts";
 import { formatChildModelResolutionDiagnostic, formatInheritedProviderDiagnostic, isChildModelResolutionFailure } from "../shared/model-resolution-diagnostic.ts";
 import { planAbortRecovery } from "../shared/abort-recovery.ts";
 import { buildTimeoutRecoverySummary, collectTrackedMutationEvidence, snapshotTrackedMutations } from "../shared/mutation-evidence.ts";
-import { captureSingleOutputSnapshot, extractChildWrittenOutput, finalizeSingleOutput, formatSavedOutputReference, hasSingleOutputChangedSinceSnapshot, isSettlementFatalOutputError, resolveSingleOutput, validateFileOnlyOutputMode, type SingleOutputSnapshot } from "../shared/single-output.ts";
+import { captureSingleOutputSnapshot, extractChildWrittenOutput, finalizeSingleOutput, formatSavedOutputReference, hasSingleOutputChangedSinceSnapshot, isSettlementFatalOutputError, missingWriteFailureMessage, resolveSingleOutput, validateFileOnlyOutputMode, type SingleOutputSnapshot } from "../shared/single-output.ts";
 import {
 	formatSubagentModelVerificationError,
 	isContextOverflow,
@@ -2165,6 +2165,20 @@ async function runSyncCompletionInner(
 				const message = `Artifact output post-processing failed: ${error instanceof Error ? error.message : String(error)}`;
 				result.outputSaveError = result.outputSaveError ? `${result.outputSaveError}\n${message}` : message;
 			}
+		}
+		if (result.progress) {
+			result.progress.status = "failed";
+			result.progress.error = result.error;
+		}
+	}
+	const missingWrite = !result.interrupted && !result.timedOut && !result.stopped && result.exitCode === 0
+		? missingWriteFailureMessage(result.finalOutput)
+		: undefined;
+	if (missingWrite) {
+		result.exitCode = 1;
+		result.error = result.error ? `${result.error}\n${missingWrite}` : missingWrite;
+		if (result.finalOutput && !result.finalOutput.includes(missingWrite)) {
+			result.finalOutput = `${result.finalOutput}\n\n${missingWrite}`;
 		}
 		if (result.progress) {
 			result.progress.status = "failed";
