@@ -134,9 +134,19 @@ export function injectSingleOutputInstruction(task: string, outputPath: string |
 	return [
 		`${task}\n\n---\n**Output:**`,
 		delivery,
-		"This path is authoritative for this run.",
-		"Ignore any other output filename or output path mentioned elsewhere, including output destinations in the system prompt or the task instructions.",
+		"This path is authoritative for runtime capture.",
+		"Ignore output filenames that appear only in the system prompt.",
+		"A save path named in the task, or in a brief the task tells you to follow, is still required. Write that file too.",
+		"If you leave a required file unwritten, say it was not written and name the missing path. That report is a failure, not a success.",
 	].join("\n");
+}
+
+/** A child that says a required file was not written must not be reported as a success. */
+const MISSING_WRITE_REPORT = /was not written|were not written|not written, because|is not in [`'][^`'\n]+[`']/i;
+
+export function missingWriteFailureMessage(output: string | undefined): string | undefined {
+	if (!output || !MISSING_WRITE_REPORT.test(output)) return undefined;
+	return "Missing write: the child reported a required file was not written. This run is a failure, not a success.";
 }
 
 function countLines(text: string): number {

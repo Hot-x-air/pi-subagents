@@ -495,7 +495,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		const taskArg = call.args.at(-1) ?? "";
 		const systemPrompt = call.systemPrompts[0]?.text ?? "";
 		assert.match(taskArg, new RegExp(`Write your findings to exactly this path: ${escapeRegExp(outputPath)}`));
-		assert.match(taskArg, /Ignore any other output filename or output path mentioned elsewhere/);
+		assert.match(taskArg, /Ignore output filenames that appear only in the system prompt/);
 		assert.match(systemPrompt, /Output format \(`default-report\.md`\):/);
 		assert.doesNotMatch(systemPrompt, new RegExp(escapeRegExp(outputPath)));
 		await waitForAsyncResultFile(id);
