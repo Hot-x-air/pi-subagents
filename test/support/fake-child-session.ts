@@ -42,6 +42,8 @@ export interface FakeChildResponse {
 	structuredOutput?: unknown;
 	runtimeAcknowledgedExtensions?: unknown;
 	missingTools?: string[];
+	/** Records the diagnostic of an extension that left these allowlisted tools out of the request; pair it with an aborted reply. */
+	undeclaredTools?: string[];
 	/** Rejects the session creation itself (a startup failure). */
 	createError?: string;
 	hangUntilAbort?: boolean;
@@ -366,6 +368,17 @@ export function createFakeChildSessions(queueDir: () => string): FakeChildSessio
 					}
 				}
 				emit({ type: "agent_start" });
+				if (Array.isArray(response.undeclaredTools) && response.undeclaredTools.length > 0) {
+					const required = launch.runtime.requiredTools ?? [];
+					launch.runtime.toolDiagnostic?.({
+						...(launch.runtime.agent ? { agent: launch.runtime.agent } : {}),
+						required,
+						available: required,
+						missing: [],
+						undeclared: response.undeclaredTools.filter((name) => required.includes(name)),
+						uncallable: ["fabric_exec"],
+					});
+				}
 				if (response.queuedInputReleasePath) {
 					boundaryOpen = true;
 					const keepAlive = setInterval(() => {}, 1_000);
@@ -454,7 +467,8 @@ export function createFakeChildSessions(queueDir: () => string): FakeChildSessio
 					const dir = queueDir();
 					fs.mkdirSync(dir, { recursive: true });
 					const callPath = path.join(dir, `call-${Date.now()}-${process.pid}-${Math.random().toString(16).slice(2)}.json`);
-					fs.writeFileSync(callPath, JSON.stringify({
+					// Tests poll for call-*.json and parse it at once, so it must appear complete.
+					fs.writeFileSync(`${callPath}.tmp`, JSON.stringify({
 						args,
 						effectiveArgs: args,
 						cwd: launch.cwd,
@@ -467,6 +481,8 @@ export function createFakeChildSessions(queueDir: () => string): FakeChildSessio
 						launch: {
 							cwd: launch.cwd,
 							storage: launch.storage,
+							machine: launch.machine,
+							restoresOwnSession: launch.restoresOwnSession,
 							model: launch.model,
 							tools: launch.tools,
 							builtinMcpTools: launch.builtinMcpTools,
@@ -481,6 +497,7 @@ export function createFakeChildSessions(queueDir: () => string): FakeChildSessio
 						},
 						runtime: { ...launch.runtime, structuredOutput: launch.runtime.structuredOutput ? { schema: launch.runtime.structuredOutput.schema, acceptanceReport: launch.runtime.structuredOutput.acceptanceReport } : undefined },
 					}), "utf-8");
+					fs.renameSync(`${callPath}.tmp`, callPath);
 					if (response.createError) throw new Error(response.createError);
 					try {
 						await runScript(response, text);

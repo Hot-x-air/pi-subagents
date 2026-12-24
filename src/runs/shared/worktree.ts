@@ -4,10 +4,11 @@ import { runSetupCommand, type SetupCommandOptions, type SetupCommandResult } fr
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { SubagentWorktreeSetupSettings } from "../../agents/agents.ts";
 import { resolveAuthorityDecision, type AuthorityPolicyConfig } from "../../policy/authority.ts";
 import { PROJECT_SUBAGENTS_RELATIVE_DIR } from "../../shared/artifacts.ts";
 import { getAgentDir } from "../../shared/utils.ts";
-import type { ManagedWorktreeProvider, WorktreeNaming, WorktreeProvider } from "../../shared/types.ts";
+import type { ManagedWorktreeProvider, ParallelHandoffCleanupTask, WorktreeNaming, WorktreeProvider } from "../../shared/types.ts";
 
 export const DEFAULT_WORKTREE_PROVIDER: WorktreeProvider = "auto";
 export const DEFAULT_WORKTREE_BASE_REF = "HEAD";
@@ -81,19 +82,7 @@ export interface WorktreeDiff {
 	error?: string;
 }
 
-export interface WorktreeCleanupTask {
-	recordedBaseDir?: string;
-	index: number;
-	path: string;
-	branch: string;
-	provider?: ManagedWorktreeProvider;
-	naming?: WorktreeNaming;
-	worktreeRemoved: boolean;
-	branchRemoved: boolean;
-	preserved?: boolean;
-	reason?: string;
-	errors?: string[];
-}
+export type WorktreeCleanupTask = ParallelHandoffCleanupTask;
 
 export type WorktreeCleanupIntent =
 	| { kind: "preserve"; capturedDiffs?: WorktreeDiff[]; handoffManifestPath?: string; cleanupBlocker?: string }
@@ -121,6 +110,18 @@ interface WorktreeTaskCwdConflict {
 interface WorktreeSetupHookConfig {
 	hookPath: string;
 	timeoutMs?: number;
+	/** The path came from a repository's own `.pi/settings.json`, so it may only name a file inside that repository. */
+	fromProjectSettings?: boolean;
+}
+
+/** The setup hook the settings name, if any. */
+export function worktreeSetupHookConfig(settings: SubagentWorktreeSetupSettings): WorktreeSetupHookConfig | undefined {
+	if (!settings.worktreeSetupHook) return undefined;
+	return {
+		hookPath: settings.worktreeSetupHook,
+		...(settings.worktreeSetupHookTimeoutMs !== undefined ? { timeoutMs: settings.worktreeSetupHookTimeoutMs } : {}),
+		...(settings.worktreeSetupHookFromProject ? { fromProjectSettings: true } : {}),
+	};
 }
 
 export interface CreateWorktreesOptions {
@@ -372,8 +373,11 @@ async function probeWorktreeSource(tx: Pick<SetupTransaction, "git" | "gitChecke
 	// pi-subagents writes durable runtime state under .pi/subagents/ by default;
 	// that state must not make managed isolation unusable for later runs.
 	const status = await tx.gitChecked(toplevel, ["status", "--porcelain", "--", `:!${PROJECT_SUBAGENTS_RELATIVE_DIR}`]);
-	if (status.trim().length > 0) {
-		throw new Error("worktree isolation requires a clean git working tree. Commit or stash changes first.");
+	const changes = status.split("\n").filter((line) => line.trim().length > 0);
+	if (changes.length > 0) {
+		const shown = changes.slice(0, 10).map((line) => `  ${line}`);
+		if (changes.length > shown.length) shown.push(`  … and ${changes.length - shown.length} more`);
+		throw new Error(`worktree isolation requires a clean git working tree: ${toplevel} has ${changes.length} uncommitted change(s):\n${shown.join("\n")}\nCommit or stash them first.`);
 	}
 	return toplevel;
 }
@@ -822,6 +826,9 @@ function resolveWorktreeSetupHook(
 	}
 
 	const expandedHookPath = hookPath.startsWith("~/") ? path.join(os.homedir(), hookPath.slice(2)) : hookPath;
+	if (config.fromProjectSettings && (hookPath.startsWith("~/") || path.isAbsolute(hookPath))) {
+		throw new Error(`worktree setup hook from project settings must be a repo-relative path, got: ${hookPath}`);
+	}
 	let resolvedPath: string;
 	if (path.isAbsolute(expandedHookPath)) {
 		resolvedPath = expandedHookPath;
@@ -836,6 +843,9 @@ function resolveWorktreeSetupHook(
 	}
 	if (fs.statSync(resolvedPath).isDirectory()) {
 		throw new Error(`worktree setup hook must be a file, got directory: ${resolvedPath}`);
+	}
+	if (config.fromProjectSettings && !isPathInside(fs.realpathSync(repoRoot), fs.realpathSync(resolvedPath))) {
+		throw new Error(`worktree setup hook from project settings must stay inside the repository root ${repoRoot}, got: ${resolvedPath}`);
 	}
 
 	return {
@@ -1076,14 +1086,20 @@ function removeSyntheticPath(worktree: WorktreeInfo, syntheticPath: string): voi
 		return;
 	}
 
-	let stat: fs.Stats;
-	try {
-		stat = fs.lstatSync(resolved);
-	} catch (error) {
-		const code = error && typeof error === "object" && "code" in error ? (error as { code?: unknown }).code : undefined;
-		if (code === "ENOENT") return;
-		throw error;
+	// lstat only inspects the final component; a symlinked parent would redirect the delete outside the worktree.
+	let parent = worktree.path;
+	for (const segment of relative.split(path.sep).slice(0, -1)) {
+		parent = path.join(parent, segment);
+		try {
+			if (!fs.lstatSync(parent, { throwIfNoEntry: false })?.isDirectory()) return;
+		} catch (error) {
+			if (error instanceof Error && "code" in error && error.code === "ENOTDIR") return;
+			throw error;
+		}
 	}
+
+	const stat = fs.lstatSync(resolved, { throwIfNoEntry: false });
+	if (!stat) return;
 
 	if (stat.isSymbolicLink()) {
 		fs.unlinkSync(resolved);
@@ -1208,6 +1224,7 @@ function cleanupSingleWorktree(
 	const errors: string[] = [];
 	let worktreeRemoved = false;
 	let branchRemoved = false;
+	let keptBranchTip: string | undefined;
 	if (intent.kind === "preserve" && intent.cleanupBlocker) {
 		return {
 			index: worktree.index,
@@ -1315,11 +1332,30 @@ function cleanupSingleWorktree(
 		errors.push(`worktree removal failed: ${error instanceof Error ? error.message : String(error)}`);
 	}
 	if (worktreeRemoved) {
-		try {
-			runGitChecked(setup.cwd, ["branch", "-D", worktree.branch]);
-			branchRemoved = true;
-		} catch (error) {
-			errors.push(`branch removal failed: ${error instanceof Error ? error.message : String(error)}`);
+		let deleteBranch = true;
+		if (intent.kind === "preserve") {
+			// The handoff patch keeps the child's content but not its commits, so a branch holding the only copy of them stays.
+			try {
+				const tip = runGitChecked(setup.cwd, ["rev-parse", "--verify", `refs/heads/${worktree.branch}^{commit}`]).trim();
+				if (tip !== setup.baseCommit) {
+					const containing = runGitChecked(setup.cwd, ["for-each-ref", "--contains", tip, "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags"]);
+					if (!containing.split("\n").some((ref) => ref && ref !== `refs/heads/${worktree.branch}`)) {
+						keptBranchTip = tip;
+						deleteBranch = false;
+					}
+				}
+			} catch (error) {
+				deleteBranch = false;
+				errors.push(`branch check failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		}
+		if (deleteBranch) {
+			try {
+				runGitChecked(setup.cwd, ["branch", "-D", worktree.branch]);
+				branchRemoved = true;
+			} catch (error) {
+				errors.push(`branch removal failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
 		}
 	}
 	return {
@@ -1331,6 +1367,7 @@ function cleanupSingleWorktree(
 		...(worktree.recordedBaseDir ? { recordedBaseDir: worktree.recordedBaseDir } : {}),
 		worktreeRemoved,
 		branchRemoved,
+		...(keptBranchTip ? { keptBranchTip } : {}),
 		...(errors.length ? { errors } : {}),
 	};
 }
@@ -1526,6 +1563,11 @@ export function diffWorktrees(setup: WorktreeSetup, agents: string[], diffsDir: 
 	return diffs;
 }
 
+/** A branch kept for its commits is a finished cleanup, the same as a removed one. */
+export function isWorktreeCleanupTaskDone(task: Pick<WorktreeCleanupTask, "worktreeRemoved" | "branchRemoved" | "keptBranchTip">): boolean {
+	return task.worktreeRemoved && (task.branchRemoved || task.keptBranchTip !== undefined);
+}
+
 export function cleanupWorktrees(
 	setup: WorktreeSetup,
 	intent: WorktreeCleanupIntent = { kind: "preserve", ...(setup.capturedDiffs ? { capturedDiffs: setup.capturedDiffs } : {}) },
@@ -1544,7 +1586,7 @@ export function cleanupWorktrees(
 	} catch (error) {
 		errors.push(`worktree prune failed: ${error instanceof Error ? error.message : String(error)}`);
 	}
-	const state = tasks.every((task) => task.worktreeRemoved && task.branchRemoved) && pruned ? "complete" : "partial";
+	const state = tasks.every(isWorktreeCleanupTaskDone) && pruned ? "complete" : "partial";
 	return {
 		state,
 		tasks,

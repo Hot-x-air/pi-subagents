@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createRuntimeNoticeDelivery, handleSubagentControlNotice, RUNTIME_NOTICE_RECEIPT_TYPE } from "../../src/extension/control-notices.ts";
+import { handleSubagentControlNotice } from "../../src/extension/control-notices.ts";
 import type { ControlEvent, SubagentState } from "../../src/shared/types.ts";
 
 function makeState(): SubagentState {
@@ -62,44 +62,6 @@ describe("subagent control notice delivery", () => {
 		assert.deepEqual(recorder.sent[0]?.options, { triggerTurn: true });
 	});
 
-	it("does not deliver individual elapsed, turn or token events to chat", () => {
-		const recorder = makeRecorder();
-		const input = { pi: recorder.pi, state: makeState(), visibleControlNotices: new Set<string>() };
-		for (const reason of ["time_threshold", "turn_threshold", "token_threshold"] as const) {
-			const event = needsAttentionEvent({ type: "active_long_running", to: "active_long_running", reason });
-			handleSubagentControlNotice({ ...input, details: { source: "async", event } });
-		}
-		assert.deepEqual(recorder.sent, []);
-	});
-
-	it("restores the session interval and lists only currently eligible children on the next sweep", () => {
-		const recorder = makeRecorder();
-		const state = makeState();
-		state.currentSessionId = "owner";
-		state.asyncJobs.set("run-1", { asyncId: "run-1", asyncDir: "/tmp/run-1", status: "running", sessionId: "owner", steps: [
-			{ agent: "still-working", status: "running", runtimeNoticeEligible: true },
-			{ agent: "has-finished", status: "complete", runtimeNoticeEligible: true },
-			{ agent: "already-needs-attention", status: "running", activityState: "needs_attention", runtimeNoticeEligible: true },
-			{ agent: "below-threshold", status: "running", activityState: "active_long_running" },
-		] });
-		const receipts: unknown[] = [];
-		const delivery = createRuntimeNoticeDelivery({ ...recorder.pi, appendEntry: (type, data) => { receipts.push({ type, data }); } }, state, 2_000);
-		delivery.restore([
-			{ type: "custom", id: "notice", parentId: null, timestamp: new Date(1_000).toISOString(), customType: RUNTIME_NOTICE_RECEIPT_TYPE,
-				data: { sessionId: "owner", sentAt: 1_000 } },
-		]);
-		delivery.deliver(2_999);
-		assert.equal(recorder.sent.length, 0);
-		delivery.deliver(3_000);
-		delivery.deliver(4_999);
-		assert.equal(recorder.sent.length, 1);
-		assert.match((recorder.sent[0]?.message as { content: string }).content, /^Still running: 1 background child\n- still-working \(run run-1, step 1\)\n/);
-		assert.doesNotMatch((recorder.sent[0]?.message as { content: string }).content, /has-finished|already-needs-attention|below-threshold/);
-		assert.deepEqual(receipts, [{ type: RUNTIME_NOTICE_RECEIPT_TYPE, data: { sessionId: "owner", sentAt: 3_000 } }]);
-		delivery.deliver(5_000);
-		assert.equal(recorder.sent.length, 2);
-	});
-
 	it("delivers goal notices without starting a new turn", () => {
 		const state = makeState();
 		const recorder = makeRecorder();
@@ -150,5 +112,18 @@ describe("subagent control notice delivery", () => {
 		visible.push(...queued);
 
 		assert.deepEqual(visible, []);
+	});
+
+	it("wakes the parent with each 30-minute check-in, but not with other long-running signals", () => {
+		const recorder = makeRecorder();
+		const visibleControlNotices = new Set<string>();
+		const checkIn = (elapsedMs: number) => needsAttentionEvent({ type: "active_long_running", to: "active_long_running", runId: "1a2b3c4d-run", reason: "check_in", elapsedMs, message: "worker has been running" });
+		for (const event of [checkIn(1_800_000), checkIn(3_600_000), checkIn(3_600_000), needsAttentionEvent({ type: "active_long_running", to: "active_long_running", reason: "time_threshold" })]) {
+			handleSubagentControlNotice({ pi: recorder.pi, state: makeState(), visibleControlNotices, details: { source: "async", event } });
+		}
+		assert.deepEqual(recorder.sent.map((entry) => [(entry.message as { content: string }).content, entry.options]), [
+			['worker 1a2b3c4d has been running 30 min. Check it: subagent_status({id:"1a2b3c4d"}); steer or stop it if it\'s stuck.', { triggerTurn: true }],
+			['worker 1a2b3c4d has been running 60 min. Check it: subagent_status({id:"1a2b3c4d"}); steer or stop it if it\'s stuck.', { triggerTurn: true }],
+		]);
 	});
 });

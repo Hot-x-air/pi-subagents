@@ -2,12 +2,13 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { getMarkdownTheme, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type MarkdownTheme, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
+import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type Focusable, type MarkdownTheme, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { fleetContains, fleetLayout, type FleetLayout } from "./fleet-layout.ts";
 import { FleetViewport } from "./fleet-viewport.ts";
 import { snapshotExternalRuns, type ExternalRun } from "../api/external-runs.ts";
 import { getArtifactPaths, getArtifactsDir } from "../shared/artifacts.ts";
-import { formatDuration, formatModelThinking, formatTokens, formatTokenUsage, shortenPath } from "../shared/formatters.ts";
+import { formatDuration, formatModelThinking, formatTokenUsage, shortenPath } from "../shared/formatters.ts";
+import { runFactParts } from "../shared/run-facts.ts";
 import { DIRS, type AsyncJobState, type AsyncJobStep, type Details, type FleetKeybindingAction, type FleetKeybindingsConfig, type ForegroundChildControl, type ForegroundResumeChild, type ForegroundResumeRun, type ForegroundRunControl, type SubagentState } from "../shared/types.ts";
 import { decodeUtf8Tail } from "../shared/utf8.ts";
 import { readStatus } from "../shared/utils.ts";
@@ -82,6 +83,7 @@ type Theme = ExtensionContext["ui"]["theme"];
 type FleetTui = {
 	terminal?: { rows: number };
 	requestRender(): void;
+	getFocusedComponent?(): Component | null;
 };
 type AsyncStep = AsyncRunSummary["steps"][number];
 
@@ -286,6 +288,7 @@ export function collectFleetSnapshot(
 				entryLimit: MAX_FLEET_HISTORY_CANDIDATES,
 				resultsDir: options.resultsDir ?? DIRS.results,
 				reconcile: false,
+				includeNested: false,
 				onCorruptStatus: (warning) => reportSessionWarning(state, warning),
 			}).filter((run) => !trackedIds.has(run.id));
 			runs = [...trackedRuns, ...history];
@@ -439,7 +442,7 @@ function foregroundActiveDetail(item: Extract<FleetItem, { kind: "foreground-act
 		live.turnCount !== undefined ? `Turns: ${live.turnCount}` : undefined,
 		live.toolCount !== undefined ? `Tools: ${live.toolCount}` : undefined,
 		live.tokens !== undefined
-			? `Tokens: ${formatTokenUsage({ input: live.inputTokens ?? 0, output: live.outputTokens ?? 0, total: live.tokens, ...(live.window !== undefined ? { window: live.window } : {}), ...(live.windowPeak !== undefined ? { windowPeak: live.windowPeak } : {}) }, "tokens")}`
+			? `Tokens: ${formatTokenUsage({ total: live.tokens, window: live.window }, "tokens")}`
 			: undefined,
 		promptAuditCount > 0 ? `Prompt audit: ${promptAuditCount} live · 3 views · p opens` : undefined,
 		"",
@@ -543,8 +546,6 @@ function workflowStepActivity(step: AsyncJobStep): string | undefined {
 	if (step.currentPath) return shortenPath(step.currentPath);
 	if (step.activityState === "needs_attention") return "needs attention";
 	if (step.activityState === "active_long_running") return "long-running";
-	if (step.turnCount !== undefined) return `${step.turnCount} turns`;
-	if (step.toolCount !== undefined) return `${step.toolCount} tools`;
 	return undefined;
 }
 
@@ -570,7 +571,8 @@ function workflowProgressLines(steps: AsyncJobStep[] | undefined): string[] {
 		}
 		const activity = workflowStepActivity(row.step);
 		const context = contextModeLabel(row.step.context);
-		const details = [row.step.status, activity, context, row.step.tokens ? formatTokenUsage(row.step.tokens) : undefined].filter(Boolean).join(" · ");
+		const facts = runFactParts({ turns: row.step.turnCount, tools: row.step.toolCount, tokens: row.step.tokens, contextLimit: row.step.contextLimit, durationMs: row.step.durationMs });
+		const details = [context, row.step.status, ...facts, activity].filter(Boolean).join(" · ");
 		lines.push(`  ${row.index + 1}. ${workflowStepLabel(row.step, row.index)}${details ? ` — ${details}` : ""}`);
 	}
 	return lines;
@@ -731,38 +733,37 @@ function itemSource(item: FleetItem): string {
 
 function itemStats(item: FleetItem): string[] {
 	let model: string | undefined;
-	let tokens: number | undefined;
-	let tokenUsage: AsyncJobStep["tokens"];
+	let tokens: { total: number; window?: number; windowPeak?: number } | undefined;
 	let tools: number | undefined;
+	let turns: number | undefined;
 	let durationMs: number | undefined;
 	if (item.kind === "foreground-active") {
 		const live = item.activeChild ?? item.control;
 		model = formatModelThinking(live.model, live.thinking) || undefined;
-		tokens = live.tokens;
-		if (tokens !== undefined) tokenUsage = { input: live.inputTokens ?? 0, output: live.outputTokens ?? 0, total: tokens, ...(live.window !== undefined ? { window: live.window } : {}), ...(live.windowPeak !== undefined ? { windowPeak: live.windowPeak } : {}) };
+		if (live.tokens !== undefined) tokens = { total: live.tokens, window: live.window, windowPeak: live.windowPeak };
 		tools = live.toolCount;
+		turns = live.turnCount;
 		durationMs = Math.max(0, Date.now() - live.startedAt);
 	} else if (item.kind === "foreground-recent") {
 		model = formatModelThinking(item.child.model, item.child.thinking) || undefined;
-		tokens = item.child.tokens;
-		if (tokens !== undefined) tokenUsage = { input: 0, output: 0, total: tokens, ...(item.child.window !== undefined ? { window: item.child.window } : {}), ...(item.child.windowPeak !== undefined ? { windowPeak: item.child.windowPeak } : {}) };
+		if (item.child.tokens !== undefined) tokens = { total: item.child.tokens, window: item.child.window, windowPeak: item.child.windowPeak };
 		tools = item.child.toolCount;
+		turns = item.child.turnCount;
 	} else if (item.kind === "external") {
 		durationMs = Math.max(0, externalElapsedEnd(item.run) - item.run.startedAt);
 	} else {
 		model = formatModelThinking(item.step?.model, item.step?.thinking) || undefined;
-		tokenUsage = item.step?.tokens ?? (item.index === undefined ? item.run.totalTokens : undefined);
-		tokens = tokenUsage?.total;
+		tokens = item.step?.tokens ?? (item.index === undefined ? item.run.totalTokens : undefined);
 		tools = item.step?.toolCount ?? (item.index === undefined ? item.run.toolCount : undefined);
+		// The run-level count is the busiest child's, not a total, so a run row states no turns.
+		turns = item.step?.turnCount;
 		const terminalRun = item.state !== "queued" && item.state !== "running" && item.state !== "pending";
 		const endTime = item.run.endedAt ?? (terminalRun ? item.run.lastUpdate : undefined) ?? Date.now();
 		durationMs = item.step?.durationMs ?? Math.max(0, endTime - item.run.startedAt);
 	}
 	return [
 		model,
-		tokenUsage ? formatTokenUsage(tokenUsage) : tokens !== undefined ? `${formatTokens(tokens)} tok` : undefined,
-		tools !== undefined ? `${tools} tool${tools === 1 ? "" : "s"}` : undefined,
-		durationMs !== undefined ? formatDuration(durationMs) : undefined,
+		...runFactParts({ turns, tools, tokens, durationMs }),
 	].filter((value): value is string => Boolean(value));
 }
 
@@ -816,7 +817,7 @@ function transcriptFingerprint(filePath: string): string {
 	}
 }
 
-export class SubagentFleetComponent implements Component {
+export class SubagentFleetComponent implements Component, Focusable {
 	private snapshot: FleetSnapshot = { items: [] };
 	private selected = 0;
 	private selectedKey: string | undefined;
@@ -833,6 +834,10 @@ export class SubagentFleetComponent implements Component {
 	private actionBusy = false;
 	private transcriptCache: FleetTranscriptCache | undefined;
 	private disposed = false;
+	// Undefined until a TUI first focuses the overlay, so a fleet rendered outside one still draws.
+	private hasFocus: boolean | undefined;
+	// The component focused when the fleet opened (the overlay's preFocus).
+	private readonly openedOver: Component | null | undefined;
 	private refreshTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly refreshMs: number;
 	private readonly tui: FleetTui;
@@ -851,6 +856,7 @@ export class SubagentFleetComponent implements Component {
 		options: FleetViewOptions = {},
 	) {
 		this.tui = tui;
+		this.openedOver = tui.getFocusedComponent?.();
 		this.viewport = new FleetViewport(() => this.tui.requestRender());
 		this.theme = theme;
 		this.markdownTheme = options.markdownTheme ?? getMarkdownTheme();
@@ -1041,6 +1047,16 @@ export class SubagentFleetComponent implements Component {
 
 	private scrollDetail(delta: number): void {
 		this.viewport.scroll.scrollBy(delta);
+	}
+
+	get focused(): boolean {
+		return this.hasFocus === true;
+	}
+
+	set focused(value: boolean) {
+		if (value === this.hasFocus) return;
+		this.hasFocus = value;
+		this.tui.requestRender();
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
@@ -1366,7 +1382,7 @@ export class SubagentFleetComponent implements Component {
 					? this.theme.fg("accent", line)
 					: /^(Output|Session|Transcript file|Artifacts):/.test(line)
 						? this.theme.fg("muted", line)
-						: /^Transcript preview warning:/.test(line)
+						: line.startsWith("Transcript preview warning:")
 							? this.theme.fg("warning", line)
 							: line;
 			const wrapped = wrapTextWithAnsi(styled, Math.max(1, width));
@@ -1376,6 +1392,14 @@ export class SubagentFleetComponent implements Component {
 	}
 
 	render(width: number): string[] {
+		// An inline dialog that took focus (a permission prompt, select, confirm) sits under this overlay and
+		// would be covered while it owns the keys. Hiding the overlay through its handle would cancel the
+		// TUI's focus restore, so draw nothing until the TUI gives focus back. Focus moving to the component the
+		// fleet opened over (a fullscreen click on the editor) shows no dialog, and the next key returns to the fleet.
+		if (this.hasFocus === false && this.tui.getFocusedComponent?.() !== this.openedOver) {
+			this.renderedLayout = undefined;
+			return [];
+		}
 		const layout = fleetLayout(width, this.tui.terminal?.rows ?? 32, this.selected, this.snapshot.items);
 		this.renderedLayout = layout;
 		if (!layout) return [truncateToWidth("Subagent fleet needs at least 36 columns. Esc closes.", width)];

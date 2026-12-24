@@ -42,7 +42,7 @@ test("revival boundary keeps the 90-second tool deadline for lane and judge", ()
 
 test("revival options forward toolTimeoutMs beside timeoutMs", () => {
 	const source = readFileSync(new URL("../../src/runs/foreground/subagent-executor.ts", import.meta.url), "utf8");
-	const at = source.indexOf("...(input.params.timeoutMs !== undefined ? { timeoutMs: input.params.timeoutMs } : {}),");
+	const at = source.indexOf("...(resumeTimeout.timeoutMs !== undefined ? { timeoutMs: resumeTimeout.timeoutMs } : {}),");
 	assert.notEqual(at, -1);
 	assert.match(source.slice(at, at + 280), /toolTimeoutMs: input\.params\.toolTimeoutMs/);
 });

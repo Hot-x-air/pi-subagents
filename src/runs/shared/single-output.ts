@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
-import type { OutputMode, PlacementMachineReference, SavedOutputReference } from "../../shared/types.ts";
-import { isRexLocalMachine } from "./rex-machine.ts";
+import type { AcceptanceRole, OutputMode, PlacementMachineReference, SavedOutputReference } from "../../shared/types.ts";
+import { editsLocalDisk } from "./rex-machine.ts";
 
 const READ_ONLY_OUTPUT_TOOLS = new Set([
 	"read", "grep", "find", "ls", "web_search", "fetch_content", "get_search_content",
@@ -100,6 +100,7 @@ export function resolveSingleOutputPath(
 interface OutputInstructionCapabilities {
 	tools?: string[];
 	mcpDirectTools?: string[];
+	acceptanceRole?: AcceptanceRole;
 }
 
 export function requestedOutputPathFromTask(task: string): string | undefined {
@@ -122,8 +123,8 @@ export function outputPathMappingFromTask(task: string, savedPath: string | unde
 /** A child on another machine cannot write the parent-side path; its final reply is saved there instead. */
 export function injectSingleOutputInstruction(task: string, outputPath: string | undefined, capabilities?: OutputInstructionCapabilities, machine?: PlacementMachineReference): string {
 	if (!outputPath) return task;
-	const remote = machine !== undefined && !isRexLocalMachine(machine);
-	const delivery = !remote && (!capabilities || hasOutputWriteCapability(capabilities.tools, capabilities.mcpDirectTools))
+	const remote = machine !== undefined && !editsLocalDisk(machine);
+	const delivery = !remote && (!capabilities || (capabilities.acceptanceRole !== "read-only" && hasOutputWriteCapability(capabilities.tools, capabilities.mcpDirectTools)))
 		? `Write your findings to exactly this path: ${outputPath}`
 		: [
 			"Return the complete artifact in your final response.",
@@ -133,9 +134,19 @@ export function injectSingleOutputInstruction(task: string, outputPath: string |
 	return [
 		`${task}\n\n---\n**Output:**`,
 		delivery,
-		"This path is authoritative for this run.",
-		"Ignore any other output filename or output path mentioned elsewhere, including output destinations in the system prompt or the task instructions.",
+		"This path is authoritative for runtime capture.",
+		"Ignore output filenames that appear only in the system prompt.",
+		"A save path named in the task, or in a brief the task tells you to follow, is still required. Write that file too.",
+		"If you leave a required file unwritten, say it was not written and name the missing path. That report is a failure, not a success.",
 	].join("\n");
+}
+
+/** A child that says a required file was not written must not be reported as a success. */
+const MISSING_WRITE_REPORT = /was not written|were not written|not written, because|is not in [`'][^`'\n]+[`']/i;
+
+export function missingWriteFailureMessage(output: string | undefined): string | undefined {
+	if (!output || !MISSING_WRITE_REPORT.test(output)) return undefined;
+	return "Missing write: the child reported a required file was not written. This run is a failure, not a success.";
 }
 
 function countLines(text: string): number {
@@ -144,7 +155,7 @@ function countLines(text: string): number {
 	return (newlineMatches?.length ?? 0) + (/[\r\n]$/.test(text) ? 0 : 1);
 }
 
-function formatByteSize(bytes: number): string {
+export function formatByteSize(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
 	const units = ["KB", "MB", "GB", "TB"];
 	let value = bytes / 1024;

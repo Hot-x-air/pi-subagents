@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
-import { TuiAltScreen, TuiMainScreen, visibleWidth, type Component, type TuiMouseEvent, type MarkdownTheme } from "@earendil-works/pi-tui";
+import { Container, TuiAltScreen, TuiMainScreen, visibleWidth, type Component, type TuiMouseEvent, type MarkdownTheme } from "@earendil-works/pi-tui";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { registerInspector } from "../../src/api/inspectors.ts";
 import { getInspectorPlugins, registerInspectorEventListener } from "../../src/inspectors/plugins.ts";
@@ -706,6 +706,58 @@ describe("native subagent fleet", () => {
 				assert.match(lines, /Workflow progress:/);
 				assert.match(lines, /Plan: scan · Find seams \(scan\) — completed/);
 				assert.match(lines, /Review: review \(review\) — running · tool grep/);
+			} finally {
+				component.dispose();
+			}
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("states a workflow step's facts in canonical order on its progress line", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-workflow-facts-"));
+		try {
+			const state = stateForTest();
+			const asyncDir = path.join(root, "workflow-facts");
+			fs.mkdirSync(asyncDir, { recursive: true });
+			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
+				runId: "workflow-facts",
+				sessionId: "session-current",
+				mode: "workflow",
+				state: "running",
+				startedAt: 10,
+				lastUpdate: 20,
+				steps: [
+					// No current tool, so the line is the facts alone: turns, then tool uses, then tokens.
+					{ agent: "reviewer", workflowKey: "audit", phase: "Review", label: "Check seams", status: "running", index: 0, turnCount: 4, toolCount: 9, tokens: { input: 6_000, output: 6_000, total: 12_000 } },
+				],
+			}, null, 2));
+			state.fleetJobs = new Map([["workflow-facts", {
+				asyncId: "workflow-facts",
+				asyncDir,
+				sessionId: "session-current",
+				status: "running",
+				mode: "workflow",
+				agents: ["reviewer"],
+				steps: [{ agent: "reviewer", workflowKey: "audit", status: "running", index: 0 }],
+				workflow: { trace: [], emits: [], console: [] },
+				startedAt: 10,
+				updatedAt: 20,
+			}]]);
+
+			const component = new SubagentFleetComponent(
+				{ terminal: { rows: 28, columns: 100 }, requestRender() {} } as never,
+				theme as never,
+				state,
+				() => {},
+				{ initialKey: "async:workflow-facts", refreshMs: 60_000 },
+			);
+			try {
+				const lines = component.render(120).join("\n");
+				// The inspector wraps the details line at the pane width and draws its border between the halves, so the
+				// wrap point is not part of the assertion.
+				const progress = lines.replace(/[│┌┐└┘├┤┬┴─]/g, " ").replace(/\s+/g, " ");
+				assert.match(progress, /Review: audit · Check seams \(reviewer\) — running · ⟳ 4 · 9 tool uses · 12k token/, lines);
 			} finally {
 				component.dispose();
 			}
@@ -1481,6 +1533,58 @@ describe("native subagent fleet", () => {
 				} finally { overlay.hide(); component.dispose(); tui.stop(); }
 			}
 		} finally { fs.rmSync(root, { recursive: true, force: true }); }
+	});
+
+	it("stays out of the way of an inline dialog that takes focus, then returns with its selection", () => {
+		const state = stateForTest();
+		for (const agent of ["alpha", "beta"]) state.foregroundControls.set(agent, { runId: agent, mode: "single", startedAt: 1, updatedAt: 1, currentAgent: agent, currentIndex: 0 });
+		const writes: string[] = [];
+		const terminal = {
+			rows: 40, columns: 120, kittyProtocolActive: false,
+			start(handler: (data: string) => void) { input = handler; }, stop() {}, async drainInput() {},
+			write(data: string) { writes.push(data); }, moveBy() {}, hideCursor() {}, showCursor() {},
+			clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {}, setProgress() {}, setProgramStatus() {},
+		};
+		let input: (data: string) => void = () => {};
+		const tui = new TuiMainScreen(terminal);
+		let closed = 0;
+		const editor: Component = { render: () => ["editor"], invalidate() {}, handleInput() {} };
+		const promptKeys: string[] = [];
+		const prompt: Component = { render: () => ["Allow bash? (y) yes (n) no · esc deny"], invalidate() {}, handleInput(data) { promptKeys.push(data); } };
+		// Pi mounts inline dialogs in the editor slot: clear it, add the dialog, focus it, and swap back when done.
+		const slot = new Container();
+		slot.addChild(editor);
+		tui.addChild(slot);
+		tui.setFocus(editor);
+		tui.start();
+		// Like ctx.ui.custom: the fleet is built while the editor has focus, then shown as an overlay.
+		const component = new SubagentFleetComponent(tui, theme as never, state, () => { closed++; }, { refreshMs: 60_000, markdownTheme });
+		const overlay = tui.showOverlay(component, { width: 100, anchor: "center" });
+		const frame = () => { writes.length = 0; tui.renderNow(); return writes.join(""); };
+		try {
+			assert.match(frame(), /Subagent fleet inspector/);
+			// A fullscreen click on the editor focuses the fleet's own preFocus; no dialog opened, so stay drawn.
+			tui.setFocus(editor);
+			assert.match(component.render(100).join("\n"), /Subagent fleet inspector/);
+			input("j");
+			const selectedRow = component.render(100)[1]!;
+			assert.match(selectedRow, /beta/);
+
+			slot.clear(); slot.addChild(prompt); tui.setFocus(prompt);
+			const covered = frame();
+			assert.match(covered, /Allow bash\?/);
+			assert.doesNotMatch(covered, /Subagent fleet inspector/);
+			input("q"); input("\x1b");
+			assert.deepEqual(promptKeys, ["q", "\x1b"]);
+			assert.equal(closed, 0);
+
+			slot.clear(); slot.addChild(editor); tui.setFocus(editor);
+			assert.equal(overlay.isFocused(), true);
+			assert.match(frame(), /Subagent fleet inspector/);
+			assert.equal(component.render(100)[1], selectedRow);
+			input("q");
+			assert.equal(closed, 1);
+		} finally { overlay.hide(); component.dispose(); tui.stop(); }
 	});
 
 	it("records long-transcript cache and render-request counters", (t) => {

@@ -5,8 +5,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { localMachineAccess } from "../../src/runs/shared/local-machine-access.ts";
+import { REX_BUNDLE_BIN } from "../../src/runs/shared/rex-machine.ts";
 import { formatHerdrMachineRunnerUnsupported, resolveMachinePlacement } from "../../src/runs/shared/herdr-machine.ts";
-import { closeOwnedRexPane, connectRex, rexPaneHost, RexPlacedRunOwner } from "../../src/runs/shared/rex-pane-host.ts";
+import { closeOwnedRexPane, connectRex, rexPaneHost, RexPlacedRunOwner, rexTabTitle } from "../../src/runs/shared/rex-pane-host.ts";
 import type { RexMachineReference } from "../../src/shared/types.ts";
 
 // A fake `rex` on disk: it logs its argv, prints <kind>.out when present, and exits with the next scripted code for each command kind.
@@ -38,7 +39,7 @@ describe("Rex pane host exit codes and cleanup", { skip: process.platform === "w
 	let dir: string, bin: string;
 	const script = (key: string, codes: number[]) => fs.writeFileSync(path.join(dir, key), `${codes.join("\n")}\n`);
 	const calls = () => fs.readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n");
-	const connect = () => connectRex(machine, { bin, access: localMachineAccess({ env: { PATH: "/usr/bin:/bin", FAKE_REX_DIR: dir, FAKE_REX_SESSION: session } }) });
+	const connect = () => connectRex(machine, { bin, access: localMachineAccess({ env: { PATH: process.env.PATH ?? "/usr/bin:/bin", FAKE_REX_DIR: dir, FAKE_REX_SESSION: session } }) });
 	beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "fake-rex-")); bin = path.join(dir, "rex"); fs.writeFileSync(bin, FAKE_REX, { mode: 0o755 }); });
 	afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -103,6 +104,25 @@ describe("Rex pane host exit codes and cleanup", { skip: process.platform === "w
 		} finally { restore(); }
 	});
 
+	it("titles a named child's tab with its session name and run-id suffix, and cleans up by that title", async () => {
+		const connection = await connect(), restore = withEnv({ PI_SUBAGENT_PI_BINARY: "/bin/echo" }), label = "delegate: fix login retry · 89abcdef";
+		fs.writeFileSync(path.join(dir, "session.out"), JSON.stringify({ session_id: session, windows: [{ window_id: "window:w9", label, layers: [{ blocks: [{ block_id: "block:b9" }] }] }] }));
+		try {
+			fs.writeFileSync(path.join(dir, "window.out"), "not json"); script("inspect", [0, 3]); script("close", [0]);
+			await assert.rejects(rexPaneHost.launch(connection, machine, "run_0123456789abcdef", "/tmp/unused", { kind: "pi", name: "pi", title: "delegate: fix login retry", args: [] }, async () => { throw new Error("onPane must not run for an unparsed window"); }), /window new returned malformed JSON/u);
+			assert.match(calls().find((call) => call.includes(" window new ")) ?? "", new RegExp(`window new -s ${session} ${label} -c /tmp `, "u"));
+			assert.equal(calls().filter((call) => call.includes(" block close ")).length, 1);
+		} finally { restore(); }
+	});
+
+	it("derives a one-line, bounded tab title and falls back to subagent-<suffix>", () => {
+		assert.equal(rexTabTitle(undefined, "run_0123456789abcdef"), "subagent-89abcdef");
+		assert.equal(rexTabTitle(" \n\t ", "run_0123456789abcdef"), "subagent-89abcdef");
+		assert.equal(rexTabTitle("worker:\n  map\ttests", "run_0123456789abcdef"), "worker: map tests · 89abcdef");
+		const long = rexTabTitle("x".repeat(100), "run_0123456789abcdef");
+		assert.equal(long, `${"x".repeat(39)}… · 89abcdef`);
+	});
+
 	it("keeps the bridge socket path within the macOS 103-byte limit for a 65-character run id", async () => {
 		const runId = `${"w".repeat(48)}_0123456789abcdef`, restore = withEnv({ REX_BIN_DIR: dir, FAKE_REX_DIR: dir, FAKE_REX_SESSION: session });
 		assert.equal(runId.length, 65);
@@ -125,7 +145,7 @@ describe("Rex pane host exit codes and cleanup", { skip: process.platform === "w
 describe("machine 'local' resolution", { skip: process.platform === "win32" }, () => {
 	let dir: string;
 	const script = (codes: number[]) => fs.writeFileSync(path.join(dir, "session"), `${codes.join("\n")}\n`);
-	const parentEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ PATH: "/usr/bin:/bin", REX_BIN_DIR: dir, FAKE_REX_DIR: dir, FAKE_REX_SESSION: session, ...extra });
+	const parentEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ PATH: process.env.PATH ?? "/usr/bin:/bin", REX_BIN_DIR: dir, FAKE_REX_DIR: dir, FAKE_REX_SESSION: session, ...extra });
 	let insideRex: NodeJS.ProcessEnv;
 	beforeEach(() => { dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fake-rex-"))); fs.writeFileSync(path.join(dir, "rex"), FAKE_REX, { mode: 0o755 }); fs.mkdirSync(path.join(dir, "repo")); insideRex = parentEnv({ REX_SESSION: session, REX_BLOCK: "block:parent", REX_SERVER: "unix:///tmp/fake-rex.sock" }); });
 	afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -137,8 +157,28 @@ describe("machine 'local' resolution", { skip: process.platform === "win32" }, (
 		assert.equal(fs.readFileSync(path.join(dir, "selectors"), "utf8").trim(), "unset unset unset");
 	});
 
+	it("finds the session from REX_BLOCK when Rex exports no REX_SESSION, and fails closed for a block the server does not know", () => {
+		const blockOnly = parentEnv({ REX_BLOCK: "block:parent", REX_SERVER: "unix:///tmp/fake-rex.sock" });
+		fs.writeFileSync(path.join(dir, "inspect.out"), JSON.stringify({ block_id: "block:parent", session_id: session }));
+		const placement = resolveMachinePlacement({ machine: "local", cwd: dir, env: blockOnly, herdrBin: path.join(dir, "no-herdr") });
+		assert.deepEqual(placement, { machine: { provider: "rex", id: "local", session, server: "unix:///tmp/fake-rex.sock", cwd: dir } });
+		assert.deepEqual(fs.readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n"), ["--autostart=false -S unix:///tmp/fake-rex.sock block inspect block:parent --json", `--autostart=false -S unix:///tmp/fake-rex.sock session inspect ${session} --json`]);
+		fs.rmSync(path.join(dir, "inspect.out")); fs.writeFileSync(path.join(dir, "inspect"), "3\n");
+		assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: blockOnly }), /not running inside Rex/u);
+	});
+
+	it("reports an unreachable Rex server when only REX_BLOCK is set, not running outside Rex", () => {
+		fs.writeFileSync(path.join(dir, "inspect"), "4\n");
+		assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: parentEnv({ REX_BLOCK: "block:parent", REX_SERVER: "unix:///tmp/fake-rex.sock" }) }), /Machine 'local' needs the Rex server, but it is unreachable\./u);
+	});
+
+	it("reports a missing Rex CLI as such when only REX_BLOCK is set, not as running outside Rex", (t) => {
+		if (fs.existsSync(path.join(os.homedir(), REX_BUNDLE_BIN))) { t.skip("the Rex app bundle is installed on this machine"); return; }
+		assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: { PATH: path.join(dir, "no-bin"), REX_BLOCK: "block:parent" } }), /Rex CLI was not found/u);
+	});
+
 	it("fails closed outside Rex, for a session the server does not know, and when the server is unreachable", () => {
-		assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: parentEnv() }), /not running inside Rex/u);
+		assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: parentEnv() }), /running in neither Herdr \(HERDR_ENV=1 with HERDR_PANE_ID\), Herdr Core \(HC_TERMINAL_ID\), nor Rex/u);
 		assert.equal(fs.existsSync(path.join(dir, "calls")), false);
 		script([3]); assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: insideRex }), /does not know session/u);
 		fs.rmSync(path.join(dir, "session.n")); script([4]); assert.throws(() => resolveMachinePlacement({ machine: "local", cwd: dir, env: insideRex }), /unreachable/u);
@@ -148,7 +188,7 @@ describe("machine 'local' resolution", { skip: process.platform === "win32" }, (
 
 	it("rejects external runners and managed worktrees on machine 'local' before launch", () => {
 		assert.equal(formatHerdrMachineRunnerUnsupported({ machine: "local", agentName: "worker" }), undefined);
-		assert.match(formatHerdrMachineRunnerUnsupported({ machine: "local", agentName: "claude", runnerType: "external-cli", adapter: "claude-code" }) ?? "", /native Pi children only/u);
+		assert.match(formatHerdrMachineRunnerUnsupported({ machine: "local", agentName: "claude", runnerType: "external-cli", adapter: "claude-code" }) ?? "", /machine 'local' runs native Pi children only/u);
 		assert.match(formatHerdrMachineRunnerUnsupported({ machine: "local", agentName: "worker", worktree: true }) ?? "", /managed worktrees/u);
 	});
 });

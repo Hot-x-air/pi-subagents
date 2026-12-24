@@ -4,11 +4,11 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { extractToolArgsPreview } from "../../src/shared/utils.ts";
 
 const { buildWidgetLines, clearLegacyResultAnimationTimer, compactTaskText, projectAsyncLane, renderWidget, widgetRenderKey } = await import("../../src/tui/render.ts") as {
-	buildWidgetLines: (jobs: Array<Record<string, unknown>>, theme: { fg(name: string, text: string): string; bold(text: string): string; getThinkingBorderColor(level: string): (text: string) => string }, width?: number, expanded?: boolean, frame?: number) => string[];
+	buildWidgetLines: (jobs: Array<Record<string, unknown>>, theme: { fg(name: string, text: string): string; bold(text: string): string; getThinkingBorderColor(level: string): (text: string) => string }, width?: number, expanded?: boolean, frame?: number, sessionCwd?: string) => string[];
 	clearLegacyResultAnimationTimer: (context: { state: { subagentResultAnimationTimer?: ReturnType<typeof setInterval> } }) => void;
 	compactTaskText: (task: string | undefined, label?: string) => string | undefined;
-	projectAsyncLane: (job: Record<string, unknown>) => { label?: string; role: string; phase?: string; state: string; gate?: string; next?: string; output?: string; workspace?: string; ref: string; chips: string[] } | undefined;
-	renderWidget: (ctx: Record<string, unknown>, jobs: Array<Record<string, unknown>>) => void;
+	projectAsyncLane: (job: Record<string, unknown>, selectedStep?: Record<string, unknown>, sessionCwd?: string) => { label?: string; role: string; phase?: string; state: string; gate?: string; next?: string; output?: string; workspace?: string; workspaceIsSessionDir?: true; ref: string; chips: string[] } | undefined;
+	renderWidget: (ctx: Record<string, unknown>, jobs: Array<Record<string, unknown>>, initiallyCollapsed?: boolean, layout?: string, fleetCommand?: boolean) => void;
 	widgetRenderKey: (job: Record<string, unknown>, expanded?: boolean) => string;
 };
 
@@ -160,7 +160,7 @@ describe("subagent async widget rendering", () => {
 				: [parent, child];
 			const full = buildWidgetLines(jobs, theme, 180).join("\n");
 			assert.equal(full.match(new RegExp(`[├└]─ (?:live )?${runningGlyphPattern} live-worker`, "g"))?.length, 1, full);
-			assert.match(full, status === "queued" ? /1 queued/ : /id: parent · 1\.0s/);
+			assert.match(full, status === "queued" ? /1 queued/ : /─ background\n\s+1\.0s\n/);
 			for (const rows of [12, 23]) withStdoutSize(rows, 100, () => {
 				resetWidgetLayout();
 				const { ctx, widgets } = createUiContext();
@@ -169,7 +169,7 @@ describe("subagent async widget rendering", () => {
 					const lines = renderWidgetLines(widgets[0], 100);
 					const text = lines.join("\n");
 					if (rows === 12) {
-						assert.match(text, status === "queued" ? /2\/3 running [\dhms]+, 1 queued/ : /1\/2 running [\dhms]+\)/);
+						assert.match(text, status === "queued" ? /2 agents running [\dhms]+, 1 queued/ : /1 agent running [\dhms]+\)/);
 						assert.equal(lines.length, 1);
 					} else {
 						assert.equal(text.match(new RegExp(`${runningGlyphPattern} live-worker`, "g"))?.length, 1, text);
@@ -296,15 +296,54 @@ describe("subagent async widget rendering", () => {
 		assert.doesNotMatch(compact, /Plan:|next:|output:/i);
 
 		const narrow = buildWidgetLines([job], theme, 72);
-		assert.match(narrow[1] ?? "", /id: workflow · 1\/2 done · 1 active/);
+		assert.match(narrow[1] ?? "", /^\s+1\/2 done · 1 active/);
 		for (const line of narrow) assert.ok(visibleWidth(line) <= 72, `workflow row exceeds width: ${visibleWidth(line)}`);
 		const tightHeader = buildWidgetLines([{ ...job, description: "backlog-wave" }], theme, 40)[0] ?? "";
 		assert.match(tightHeader, /async workflow backlog-wave · background/);
 		assert.doesNotMatch(tightHeader, /workflow:/);
 		const longJob = { ...job, steps: job.steps.map((step, index) => ({ ...step, label: `${step.label} ${"with a deliberately long lane description ".repeat(4)}`, description: index === 1 ? `${step.description} ${"and more detail ".repeat(8)}` : step.description })) };
 		const truncated = buildWidgetLines([longJob], theme, 72);
-		assert.match(truncated[1] ?? "", /id: workflow · 1\/2 done · 1 active/);
+		assert.match(truncated[1] ?? "", /^\s+1\/2 done · 1 active/);
 		assert.ok(truncated.some((line) => line.includes("...")), "narrow lane rows should be truncated");
+	});
+
+	it("drops a lane's role only when its row renders that agent, not when a task mentions it", () => {
+		const job = {
+			asyncId: "role-run", asyncDir: "/tmp/role-run", status: "running", mode: "parallel", agents: ["worker", "worker"],
+			steps: [
+				{ index: 0, agent: "worker", status: "running", phase: "tests", workflowKey: "ask", sessionName: "worker: Ask worker to run tests" },
+				{ index: 1, agent: "worker", status: "running", phase: "routing", workflowKey: "fix", label: "Fix coworker routing" },
+			],
+		};
+		const text = buildWidgetLines([job], theme, 180).join("\n");
+		// The first row shows only the session task, which mentions `worker`; the lane line keeps the assignment.
+		assert.match(text, /Ask worker to run tests · running[^\n]*\n\s+ask · role:worker\n/, text);
+		// The second row renders `(worker)` after a label that contains `coworker`.
+		assert.match(text, /Fix coworker routing \(worker\) · running/, text);
+		assert.equal(text.match(/role:worker/g)?.length, 1, text);
+	});
+
+	it("cuts a long step label so the row keeps its badge and state, and the lane line keeps the rest", () => {
+		const label = "Review the long-running status surface for every renderer that formats parallel rows";
+		assert.ok(label.length > 80, "the label must not fit an 80-column row");
+		const job = {
+			asyncId: "long-label-run", asyncDir: "/tmp/long-label-run", status: "running", mode: "parallel", agents: ["reviewer", "writer"],
+			steps: [
+				{ index: 0, agent: "reviewer", status: "running", context: "fork", phase: "review", workflowKey: "review", label },
+				{ index: 1, agent: "writer", status: "pending", phase: "fix", workflowKey: "fix", label: "Fix" },
+			],
+		};
+		const lines = buildWidgetLines([job], theme, 80);
+		const text = lines.join("\n");
+		const row = lines.find((line) => line.includes("Review the long"))!;
+		assert.match(row, /… \[fork\] · running$/, text);
+		assert.match(text, /role:reviewer/, `the cut row no longer shows the agent, so the lane line does:\n${text}`);
+
+		// The same run as a workflow lane's child, on an expanded card next to another job, sits under two more prefixes.
+		const workflow = { asyncId: "wf-long", asyncDir: "/tmp/wf-long", mode: "workflow", status: "running", description: "wf", preflight: { version: 1, coverage: "complete", lanes: [{ key: "alpha" }] }, steps: [{ index: 0, workflowKey: "alpha", agent: "worker", label: "Alpha", status: "running", runId: job.asyncId }] };
+		const other = { asyncId: "other-run", asyncDir: "/tmp/other-run", status: "running", mode: "single", agents: ["worker"], steps: [{ index: 0, agent: "worker", status: "running" }] };
+		const nested = buildWidgetLines([workflow, { ...job, parentWorkflowRunId: workflow.asyncId, workflowKey: "alpha" }, other], theme, 80, true);
+		assert.match(nested.find((line) => line.includes("Review the long"))!, /… \[fork\] · running$/, nested.join("\n"));
 	});
 
 	it("projects known workflow metadata into a compact lane row", () => {
@@ -343,10 +382,14 @@ describe("subagent async widget rendering", () => {
 			chips: ["fresh"],
 		});
 		const text = buildWidgetLines([job], theme, 180).join("\n");
-		assert.match(text, /Review #1610 — Inspect the current status surface · role:reviewer · running/);
-		assert.match(text, /phase:fresh-review · gate:review required · next:review output · out:review\.md · ref:review · \[fresh\]/);
+		// The row names the lane, its role and state, so no identity line repeats them under it.
+		assert.match(text, /Review #1610 — Inspect the current status surface \(reviewer\) \[fresh\] · running/);
+		assert.doesNotMatch(text, /role:reviewer/);
+		// The row's badge already says [fresh], so the lane details leave the chip out.
+		assert.match(text, /phase:fresh-review · gate:review required · next:review output · out:review\.md · ref:review$/m);
 		assert.match(text, /Fix candidate/);
-		assert.match(text, /Fix candidate · role:writer · pending/);
+		assert.match(text, /Fix candidate \(writer\) · pending/);
+		assert.doesNotMatch(text, /role:writer/);
 		assert.match(text, /phase:implementation · next:await launch · out:fix\.md/);
 		assert.doesNotMatch(text, /lane:/);
 	});
@@ -394,6 +437,111 @@ describe("subagent async widget rendering", () => {
 			assert.match(text, new RegExp(`workspace:${escapeRegExp(workspace)}`));
 			assert.doesNotMatch(text, new RegExp(`ref:${escapeRegExp(workflowKey)}`));
 		}
+	});
+
+	it("keeps a long session directory out of the lane row", () => {
+		// `workspace` is bounded to 48 chars for display. Compare the unbounded paths, so a session
+		// directory longer than that still matches and the row does not restate it truncated.
+		const sessionDir = "/work/a-directory-name-long-enough-to-exceed-the-display-budget";
+		assert.ok(sessionDir.length > 48, "the fixture path must exceed the 48-char workspace display budget");
+		const job = {
+			asyncId: "long-session-dir-run",
+			asyncDir: "/tmp/long-session-dir-run",
+			cwd: sessionDir,
+			status: "running",
+			mode: "single",
+			agents: ["worker"],
+			workflowKey: "long-session-dir-workflow-key",
+			steps: [{ index: 0, agent: "worker", status: "running", workflowKey: "long-session-dir-workflow-key" }],
+		};
+		assert.equal(projectAsyncLane(job, job.steps[0], sessionDir)?.workspaceIsSessionDir, true);
+
+		const text = buildWidgetLines([job], theme, 180, true, undefined, sessionDir).join("\n");
+		assert.match(text, /worker/);
+		assert.doesNotMatch(text, /workspace:/);
+		assert.doesNotMatch(text, /ref:long-session-dir-workflow-key/);
+
+		// A sibling directory whose bounded display matches the session's is a different directory.
+		const sibling = { ...job, asyncId: "long-sibling-dir-run", cwd: `${sessionDir}-sibling` };
+		assert.match(buildWidgetLines([sibling], theme, 180, true, undefined, sessionDir).join("\n"), /workspace:/);
+	});
+
+	it("states each fact of a running worktree child once in its card and its row", () => {
+		const now = Date.now();
+		const worker = (name: string) => ({
+			asyncId: `run-${name}`,
+			asyncDir: `/tmp/run-${name}`,
+			cwd: `/work/worktrees/app.${name}`,
+			status: "running",
+			mode: "single",
+			context: "fresh",
+			agents: ["worker"],
+			workflowKey: name,
+			activityState: "active_long_running",
+			lastActivityAt: now,
+			currentTool: "bash",
+			turnCount: 50,
+			toolCount: 73,
+			startedAt: now - 60_000,
+			updatedAt: now,
+			steps: [{ index: 0, agent: "worker", status: "running", context: "fresh", activityState: "active_long_running" }],
+		});
+		const jobs = [worker("feature-a"), worker("feature-b")];
+		const count = (text: string, pattern: RegExp) => text.match(new RegExp(pattern.source, "g"))?.length ?? 0;
+
+		const card = buildWidgetLines(jobs, theme, 180, false, undefined, "/work/session").join("\n");
+		const first = card.split(/├─|└─/)[1]!;
+		assert.match(first, /worker \[fresh\] · ⟳ 50 · 73 tool uses · 1m0s/);
+		assert.match(first, /⎿ {2}active but long-running · last activity now · bash\n/);
+		assert.match(first, /workspace:\/work\/worktrees\/app\.feature-a$/m);
+		assert.doesNotMatch(first, /role:worker/, "the row already names the agent and its state");
+		assert.equal(count(first, /\[fresh\]/), 1, first);
+		assert.equal(count(first, /long-running/), 1, first);
+		assert.doesNotMatch(first, /73 tools/, "the row's stats already count tool uses");
+
+		// Failed, partial and rejected rows share one glyph, so a finished run's lane line keeps its state.
+		const failed = buildWidgetLines([{ ...jobs[0]!, status: "failed", activityState: undefined }, jobs[1]!], theme, 180, false, undefined, "/work/session").join("\n");
+		assert.match(failed, /^\s+failed$/m, failed);
+
+		resetWidgetLayout();
+		withStdoutSize(40, 200, () => {
+			const ui = createUiContext();
+			renderWidget(ui.ctx as never, jobs, false, "rows");
+			const row = renderWidgetLines(ui.widgets.at(-1), 200)[1]!.trim();
+			assert.match(row, /^\S worker \[fresh\] · running · \[long-running\] · workspace:\/work\/worktrees\/app\.feature-a · ⟳ 50 · 73 tool uses · 1m0s · active but long-running · last activity now · bash$/);
+		});
+		resetWidgetLayout();
+	});
+
+	it("keeps a lane's workspace when it is Pi's launch directory but not the session's", () => {
+		// After `/resume` into a session from another project, Pi changes `ctx.cwd` without `chdir`,
+		// so a child running in `process.cwd()` is in a different directory from the session's.
+		const launchDir = process.cwd();
+		const sessionDir = `${launchDir}-resumed-session`;
+		const job = {
+			asyncId: "launch-dir-run",
+			asyncDir: "/tmp/launch-dir-run",
+			cwd: launchDir,
+			status: "running",
+			mode: "single",
+			agents: ["worker"],
+			workflowKey: "launch-dir-workflow-key",
+			steps: [{ index: 0, agent: "worker", status: "running", workflowKey: "launch-dir-workflow-key" }],
+		};
+		assert.match(buildWidgetLines([job], theme, 180, true, undefined, sessionDir).join("\n"), /workspace:/);
+
+		resetWidgetLayout();
+		withStdoutSize(22, 120, () => {
+			const ui = createUiContext();
+			renderWidget({ ...ui.ctx, cwd: launchDir } as never, [job]);
+			const mounted = (ui.widgets.at(-1) as (_tui: { requestRender(): void }, widgetTheme: typeof theme) => { render(width: number): string[] })({ requestRender() {} }, theme);
+			assert.doesNotMatch(mounted.render(180).join("\n"), /workspace:/, "the session's own directory stays hidden");
+			// The mounted widget updates in place; it must take the resumed session's directory too.
+			renderWidget({ ...ui.ctx, cwd: sessionDir } as never, [job]);
+			assert.equal(ui.widgets.length, 1);
+			assert.match(mounted.render(180).join("\n"), /workspace:/);
+		});
+		resetWidgetLayout();
 	});
 
 	it("keeps the bounded workflow-key fallback when no workspace is loaded", () => {
@@ -491,7 +639,7 @@ describe("subagent async widget rendering", () => {
 
 		const text = buildWidgetLines([job], theme, 180).join("\n");
 		assert.match(text, /async workflow: host-run ─ background/);
-		assert.match(text, /id: host-run · 0\/2 done · 1 active · 1 blocked/);
+		assert.match(text, /^\s+0\/2 done · 1 active · 1 blocked/m);
 		assert.match(text, /ci-1 · active · CI checks/);
 		assert.match(text, /gate-1 · blocked · Review gate/);
 		assert.match(text, /bottleneck · gate-1 · blocked/);
@@ -964,9 +1112,9 @@ describe("subagent async widget rendering", () => {
 		const text = lines.join("\n");
 		assert.match(text, /async subagent parallel \(3\) · background/);
 		assert.match(text, /parallel group · 3 agents running · 0\/3 done/);
-		assert.match(text, /Agent 1\/3: reviewer · running · active now · 5 turns · 18 tool uses · 44k token/);
-		assert.match(text, /Agent 2\/3: reviewer · running · active 2s ago · 4 turns · 13 tool uses · 22k token/);
-		assert.match(text, /Agent 3\/3: reviewer · running · grep \| 1\.0s · 3 turns · 11 tool uses · 19k token/);
+		assert.match(text, /Agent 1\/3: reviewer · running · ⟳ 5 · 18 tool uses · 44k token · active now/);
+		assert.match(text, /Agent 2\/3: reviewer · running · ⟳ 4 · 13 tool uses · 22k token · active 2s ago/);
+		assert.match(text, /Agent 3\/3: reviewer · running · ⟳ 3 · 11 tool uses · 19k token · grep \| 1\.0s/);
 		assert.match(text, /Press the expand key for live detail/);
 		assert.doesNotMatch(text, /widget truncated/);
 		assert.ok(lines.length <= 10, "collapsed component should stay under Pi's string-widget cap even though it bypasses it");
@@ -1067,7 +1215,7 @@ describe("subagent async widget rendering", () => {
 		resetWidgetLayout();
 	});
 
-	it("locks crowded collapsed widget height for the current terminal session", () => {
+	it("re-decides the crowded card's layout when runs leave the current terminal session", () => {
 		resetWidgetLayout();
 		withStdoutSize(30, 120, () => {
 			const now = 20_000;
@@ -1106,9 +1254,10 @@ describe("subagent async widget rendering", () => {
 				],
 			}]);
 			const settledLines = renderWidgetLines(ui.widgets.at(-1));
-			assert.equal(settledLines.length, 2, "the card shrinks to header plus the remaining job when jobs leave");
+			assert.equal(settledLines.length, 5, "with one run left, the card re-decides and shows its detail rows");
 			assert.equal(settledLines.filter((line) => line.trim() === "").length, 0);
-			assert.match(settledLines.join("\n"), /parallel · done/);
+			assert.match(settledLines.join("\n"), /async subagent parallel \(2\) · background/);
+			assert.match(settledLines.join("\n"), /parallel group · 2\/2 done/);
 
 			renderWidget(ui.ctx as never, []);
 			renderWidget(ui.ctx as never, [{ asyncId: "small", asyncDir: "/tmp/small", status: "running", agents: ["worker"], currentTool: "read" }]);
@@ -1224,7 +1373,7 @@ describe("subagent async widget rendering", () => {
 		resetWidgetLayout();
 	});
 
-	it("shrinks the progressive card without blank rows when root jobs leave (#2651)", () => {
+	it("returns to the detailed layout when root jobs leave a crowded card (#2651)", () => {
 		const singles = Array.from({ length: 6 }, (_, index) => ({
 			asyncId: `solo-${index}`, asyncDir: `/tmp/solo-${index}`, mode: "single", agents: ["worker"], status: "running", currentTool: "read",
 		}));
@@ -1247,7 +1396,10 @@ describe("subagent async widget rendering", () => {
 				for (let pass = 0; pass < 2; pass++) {
 					renderWidget(ui.ctx as never, after);
 					const lines = renderWidgetLines(ui.widgets.at(-1), 120);
-					assert.equal(lines.length, 2, `${rows} rows, pass ${pass}: ${lines.join("\n")}`);
+					// The compact card was what eight jobs needed; with one left, the terminal has room for its detail rows.
+					assert.equal(lines.length, 3, `${rows} rows, pass ${pass}: ${lines.join("\n")}`);
+					assert.match(lines[0]!.trimEnd(), /^ async subagent worker · background$/);
+					assert.match(lines[2]!.trimEnd(), /^ +⎿ +read$/);
 					assert.equal(lines.filter((line) => line.trim() === "").length, 0, lines.join("\n"));
 				}
 			});
@@ -1365,7 +1517,7 @@ describe("subagent async widget rendering", () => {
 			const lines = buildWidgetLines([job], theme, 220);
 			const text = lines.join("\n");
 			assert.match(text, /async workflow: workflow ─ background/);
-			assert.match(text, /id: workflow · 7\/9 done · 1 active · 1 queued/);
+			assert.match(text, /^\s+7\/9 done · 1 active · 1 queued/m);
 			assert.match(text, /issue-1695\.minimality-challenge · worker · active/);
 			assert.match(text, /issue-1695\.fresh-review · worker · queued/);
 			assert.doesNotMatch(text, /bottleneck ·/);
@@ -1379,17 +1531,512 @@ describe("subagent async widget rendering", () => {
 		resetWidgetLayout();
 	});
 
+	it("renders one row per workflow lane in the expanded card, with the live child as its detail", () => {
+		const parent = {
+			asyncId: "wf-once", asyncDir: "/tmp/wf-once", mode: "workflow", status: "running",
+			description: "One row per lane", startedAt: 1_000, updatedAt: 400_000, turnCount: 12,
+			steps: [
+				{ index: 0, workflowKey: "scan", agent: "scout", label: "Scan the tree", status: "complete", durationMs: 4_000, toolCount: 6, description: "Scan the tree" },
+				{ index: 1, workflowKey: "fix", agent: "worker", label: "Apply the fix", status: "running", runId: "child-fix", description: "Apply the fix" },
+				{ index: 2, workflowKey: "gate", agent: "reviewer", label: "Review the fix", status: "failed", durationMs: 9_000, error: "review rejected the diff" },
+			],
+		};
+		const child = {
+			asyncId: "child-fix", asyncDir: "/tmp/child-fix", parentWorkflowRunId: "wf-once", workflowKey: "fix",
+			mode: "single", agents: ["worker"], status: "running", startedAt: 30_000, updatedAt: 390_000,
+			turnCount: 20, toolCount: 31, currentTool: "edit", currentToolArgs: "src/app.ts",
+			steps: [{ index: 0, agent: "worker", label: "Apply the fix", status: "running", currentTool: "edit", currentToolArgs: "src/app.ts", currentToolStartedAt: 380_000, turnCount: 20, toolCount: 31, recentOutput: ["patched handler"] }],
+		};
+
+		const text = buildWidgetLines([parent, child], theme, 180, true).join("\n");
+		for (const key of ["scan", "fix", "gate"]) {
+			assert.equal((text.match(new RegExp(`^\\s*[├└]─ ${key} `, "gm")) ?? []).length, 1, `one row for ${key}:\n${text}`);
+		}
+		assert.doesNotMatch(text, /Checklist \d+\/\d+ done/, "the stats line owns the counts");
+		assert.doesNotMatch(text, /Step \d+\/\d+:/, "step rows must not repeat the lanes");
+		assert.equal((text.match(/1\/3 done · 1 active · 1 failed/g) ?? []).length, 1, text);
+		// The live child is the lane's detail, not a second card at another indent.
+		assert.doesNotMatch(text, /async subagent/, text);
+		assert.match(text, /⎿ {2}edit: src\/app\.ts/, text);
+		assert.match(text, /error: review rejected the diff/, "the failed lane keeps its diagnostic");
+		assert.doesNotMatch(text, /output:.*child-fix.*output-0\.log[\s\S]*child-fix/, "one output line for the lane");
+	});
+
+	it("keeps a lane with several stages on one row, with the state of its unfinished stage", () => {
+		const parent = {
+			asyncId: "wf-multi", asyncDir: "/tmp/wf-multi", mode: "workflow", status: "running", description: "multi-stage", startedAt: 1_000, updatedAt: 200_000,
+			preflight: { version: 1, coverage: "full", lanes: [{ key: "alpha", mode: "mutation", decision: "alpha" }, { key: "beta", mode: "mutation", decision: "beta" }] },
+			steps: [
+				{ index: 0, workflowKey: "alpha.writer", agent: "worker", label: "alpha writer", status: "complete", runId: "run-aw", durationMs: 10_000 },
+				{ index: 1, workflowKey: "alpha.challenge", agent: "reviewer", label: "alpha challenge", status: "running", runId: "run-ac" },
+				{ index: 2, workflowKey: "beta.writer", agent: "worker", label: "beta writer", status: "running", runId: "run-bw" },
+			],
+		};
+		const child = (asyncId: string, workflowKey: string, status: string, agent: string) => ({
+			asyncId, asyncDir: `/tmp/${asyncId}`, parentWorkflowRunId: "wf-multi", workflowKey, mode: "single", agents: [agent], status, startedAt: 100_000, updatedAt: 150_000,
+			steps: [{ index: 0, agent, label: workflowKey, status: status === "complete" ? "complete" : "running", turnCount: 3, toolCount: 4 }],
+		});
+		const text = buildWidgetLines([parent, child("run-aw", "alpha.writer", "complete", "worker"), child("run-ac", "alpha.challenge", "running", "reviewer"), child("run-bw", "beta.writer", "running", "worker")], theme, 160, true).join("\n");
+
+		for (const key of ["alpha", "beta"]) {
+			assert.equal((text.match(new RegExp(`^\\s*[├└]─ ${key} `, "gm")) ?? []).length, 1, `one row for ${key}:\n${text}`);
+		}
+		assert.doesNotMatch(text, /[├└]─ alpha\.\w+ /, `a stage of lane alpha must not get its own row:\n${text}`);
+		assert.match(text, new RegExp(`[├└]─ alpha ${runningGlyphPattern} worker, reviewer · active`), `lane alpha is still running:\n${text}`);
+		assert.match(text, /alpha\.challenge · reviewer · active/, `the running stage is named under its lane:\n${text}`);
+	});
+
+	it("keeps the current tool and recent output of a running lane that has no child run of its own", () => {
+		const workflow = {
+			asyncId: "wf-act", asyncDir: "/tmp/wf-act", mode: "workflow", status: "running", description: "activity", startedAt: 1_000, updatedAt: 100_000,
+			steps: [
+				{ index: 0, workflowKey: "impl", agent: "worker", label: "impl", status: "running", turnCount: 5, toolCount: 9, currentTool: "bash", currentToolArgs: "npm run build", currentToolStartedAt: 97_000, recentOutput: ["compiling 42 files"] },
+				{ index: 1, workflowKey: "rev", agent: "reviewer", label: "rev", status: "complete", durationMs: 1_000 },
+			],
+		};
+		const text = buildWidgetLines([workflow], theme, 160, true).join("\n");
+		assert.equal((text.match(/^\s*[├└]─ impl /gm) ?? []).length, 1, text);
+		assert.match(text, /⎿ {2}bash: npm run build/, `the current tool stays visible:\n${text}`);
+		assert.match(text, /compiling 42 files/, `the recent output stays visible:\n${text}`);
+	});
+
+	it("keeps nested subagent rows under the lane, with or without a child run", () => {
+		const nested = (id: string, parent: string, agent: string) => [{ id, parentRunId: parent, parentStepIndex: 0, depth: 1, path: [{ runId: parent, stepIndex: 0 }], state: "running", agent, lastUpdate: 90_000 }];
+		const inStep = {
+			asyncId: "wf-n2", asyncDir: "/tmp/wf-n2", mode: "workflow", status: "running", description: "nested in step", startedAt: 1_000, updatedAt: 100_000,
+			steps: [
+				{ index: 0, workflowKey: "impl", agent: "worker", label: "impl", description: "implement it", status: "running", children: nested("nested-a", "wf-n2", "step-scout") },
+				{ index: 1, workflowKey: "rev", agent: "reviewer", label: "rev", status: "pending" },
+			],
+			nestedChildren: nested("nested-w", "wf-n2", "workflow-scout"),
+		};
+		const stepText = buildWidgetLines([inStep], theme, 160, true).join("\n");
+		assert.match(stepText, /↳ .*step-scout · running/, `nested run of a workflow step:\n${stepText}`);
+		assert.match(stepText, /↳ .*workflow-scout · running/, `nested run of the workflow itself:\n${stepText}`);
+
+		const parent = {
+			asyncId: "wf-m2", asyncDir: "/tmp/wf-m2", mode: "workflow", status: "running", description: "nested under child", startedAt: 1_000, updatedAt: 100_000,
+			steps: [{ index: 0, workflowKey: "impl", agent: "worker", label: "impl", status: "running", runId: "run-impl2" }],
+		};
+		const child = {
+			asyncId: "run-impl2", asyncDir: "/tmp/run-impl2", parentWorkflowRunId: "wf-m2", workflowKey: "impl", mode: "single", agents: ["worker"], status: "running", startedAt: 10_000, updatedAt: 100_000,
+			steps: [{ index: 0, agent: "worker", label: "impl", description: "implement it", status: "running", turnCount: 2, toolCount: 3, children: nested("nested-b", "run-impl2", "child-step-scout") }],
+			nestedChildren: nested("nested-c", "run-impl2", "child-run-scout"),
+		};
+		const childText = buildWidgetLines([parent, child], theme, 160, true).join("\n");
+		assert.match(childText, /↳ .*child-step-scout · running/, `nested run of the lane's child step:\n${childText}`);
+		assert.match(childText, /↳ .*child-run-scout · running/, `nested run of the lane's child run:\n${childText}`);
+	});
+
+	it("prints a lane's task once and refers to the lane, not the workflow, when its child is live", () => {
+		const parent = {
+			asyncId: "92082ae8-wf", asyncDir: "/tmp/wf1", mode: "workflow", status: "running", description: "five lanes", startedAt: 1_000, updatedAt: 600_000,
+			steps: [
+				{ index: 0, workflowKey: "task-1", agent: "researcher", label: "lane a", description: "lane a work", status: "complete", durationMs: 60_000 },
+				{ index: 1, workflowKey: "task-2", agent: "worker", label: "lane b", description: "lane b work", status: "running", runId: "child-b" },
+			],
+		};
+		const child = {
+			asyncId: "child-b", asyncDir: "/tmp/child-b", parentWorkflowRunId: "92082ae8-wf", workflowKey: "task-2", mode: "single", agents: ["worker"], status: "running", startedAt: 300_000, updatedAt: 600_000, turnCount: 30, toolCount: 40,
+			steps: [{ index: 0, agent: "worker", label: "lane b", description: "lane b work", status: "running", currentTool: "bash", currentToolArgs: "npm test", currentToolStartedAt: 595_000, turnCount: 30, toolCount: 40 }],
+		};
+		const text = buildWidgetLines([parent, child], theme, 160, true).join("\n");
+		assert.equal((text.match(/task: lane b/g) ?? []).length, 1, `one task line for the lane:\n${text}`);
+		assert.match(text, /ref:task-2/, text);
+		assert.doesNotMatch(text, /ref:92082ae8/, text);
+	});
+
+	it("keeps the lane line under a single agent's step row, folded and expanded", () => {
+		const single = {
+			asyncId: "single-1", asyncDir: "/tmp/single-1", mode: "single", agents: ["worker"], status: "running", startedAt: 1_000, updatedAt: 60_000,
+			steps: [{ index: 0, agent: "worker", label: "Fix it", description: "Fix the bug in render", status: "running", turnCount: 4, toolCount: 7, currentTool: "bash", currentToolArgs: "npm test", currentToolStartedAt: 58_000 }],
+		};
+		for (const expanded of [false, true]) {
+			const text = buildWidgetLines([single], theme, 160, expanded).join("\n");
+			// `Step 1/1: worker · running` already gives the role and state; the lane line keeps the label.
+			assert.match(text, /Step 1\/1: worker · running[^\n]*\n\s+Fix it — Fix the bug in render\n/, `${expanded ? "expanded" : "folded"}:\n${text}`);
+			assert.doesNotMatch(text, /role:worker/);
+		}
+		// A generated session name starts with the agent, so the row shows it there.
+		const named = { ...single, steps: [{ ...single.steps[0]!, sessionName: "worker: Fix it" }] };
+		const namedText = buildWidgetLines([named], theme, 160, false).join("\n");
+		assert.match(namedText, /Step 1\/1: worker: Fix it · running/, namedText);
+		assert.doesNotMatch(namedText, /role:worker/, namedText);
+	});
+
+	it("marks the workflow's own state on its expanded card, even when every lane finished", () => {
+		for (const [status, glyph] of [["failed", "✗"], ["stopped", "■"], ["paused", "■"], ["complete", "✓"], ["running", runningGlyphPattern]] as const) {
+			const workflow = {
+				asyncId: "wf-end", asyncDir: "/tmp/wf-end", mode: "workflow", status, description: "ended", startedAt: 1_000, updatedAt: 90_000,
+				steps: [
+					{ index: 0, workflowKey: "scan", agent: "scout", label: "Scan", status: "complete", durationMs: 4_000 },
+					{ index: 1, workflowKey: "fix", agent: "worker", label: "Fix", status: "complete", durationMs: 9_000 },
+				],
+			};
+			const lines = buildWidgetLines([workflow], theme, 160, true);
+			assert.match(lines[1] ?? "", new RegExp(`^ {2}${glyph} id: wf-end · 2/2 done`), `${status}:\n${lines.join("\n")}`);
+		}
+	});
+
+	it("gives a lane whose child runs several agents that child's totals, not its first agent's", () => {
+		const parent = {
+			asyncId: "wf-par", asyncDir: "/tmp/wf-par", mode: "workflow", status: "running", description: "fan out", startedAt: 1_000, updatedAt: 100_000,
+			steps: [{ index: 0, workflowKey: "fan", agent: "fanner", label: "Fan out", status: "running", runId: "run-fan" }],
+		};
+		const child = {
+			asyncId: "run-fan", asyncDir: "/tmp/run-fan", parentWorkflowRunId: "wf-par", workflowKey: "fan", mode: "parallel", agents: ["alpha", "beta"], status: "running",
+			startedAt: 10_000, updatedAt: 100_000, toolCount: 960, totalTokens: { input: 1, output: 1, total: 9_000_000 },
+			steps: [
+				{ index: 0, agent: "alpha", label: "First half", status: "running", turnCount: 100, toolCount: 300, model: "openai/alpha-model", thinking: "high" },
+				{ index: 1, agent: "beta", label: "Second half", status: "complete", turnCount: 101, toolCount: 660 },
+			],
+		};
+		const lines = buildWidgetLines([parent, child], theme, 160, true);
+		const row = lines.findIndex((line) => /[├└]─ fan /.test(line));
+		const text = lines.join("\n");
+		assert.doesNotMatch(lines[row] ?? "", /alpha-model/, `the first agent's model is not the lane's:\n${text}`);
+		assert.equal(lines[row + 1]?.trim(), "⟳ 201 · 960 tool uses · 9M token", `the lane's spend is the child's total, with its agents' turns summed:\n${text}`);
+		assert.ok(!lines.some((line) => /^ {4}⟳ 100 · 300 tool uses$/.test(line)), `the first agent's spend is not the lane's:\n${text}`);
+		assert.match(text, /^ {6}├─ .*First half.*300 tool uses/m, `each agent row keeps its own stats, nested under the lane:\n${text}`);
+	});
+
+	it("keeps each lane's model, thinking level and session name", () => {
+		const parent = {
+			asyncId: "wf-model", asyncDir: "/tmp/wf-model", mode: "workflow", status: "running", description: "models", startedAt: 1_000, updatedAt: 100_000,
+			steps: [
+				{ index: 0, workflowKey: "solo", agent: "worker", sessionName: "solo-session", label: "Solo", status: "running", model: "openai/solo-model", thinking: "high", turnCount: 3 },
+				{ index: 1, workflowKey: "kid", agent: "reviewer", label: "Kid", status: "running", runId: "run-kid" },
+				{ index: 2, workflowKey: "done", agent: "scout", label: "Done", status: "complete", durationMs: 2_000, model: "openai/done-model", thinking: "low" },
+			],
+		};
+		const child = {
+			asyncId: "run-kid", asyncDir: "/tmp/run-kid", parentWorkflowRunId: "wf-model", workflowKey: "kid", mode: "single", agents: ["reviewer"], status: "running", context: "fork",
+			startedAt: 10_000, updatedAt: 100_000,
+			steps: [{ index: 0, agent: "reviewer", sessionName: "kid-session", label: "Kid", status: "running", context: "fork", model: "anthropic/kid-model", thinking: "medium", turnCount: 2 }],
+		};
+		const text = buildWidgetLines([parent, child], theme, 200, true).join("\n");
+		assert.match(text, /[├└]─ solo \S+ solo-session \(worker\) \(openai\/solo-model · thinking high\) · active/, text);
+		assert.match(text, /[├└]─ kid \S+ kid-session \(reviewer\) \[fork\] \(anthropic\/kid-model · thinking medium\) · active/, text);
+		// A one-stage lane's row carries its badge, so the stage details under it don't repeat it.
+		const kid = text.slice(text.search(/[├└]─ kid /), text.search(/[├└]─ done /));
+		assert.equal(kid.match(/\[fork\]/g)?.length, 1, kid);
+		assert.match(text, /[├└]─ done ✓ scout \(openai\/done-model · thinking low\)/, `a finished lane keeps its model on its row:\n${text}`);
+	});
+
+	it("drops a long lane model badge before the lane's state and facts", () => {
+		const parent = {
+			asyncId: "wf-narrow", asyncDir: "/tmp/wf-narrow", mode: "workflow", status: "running", description: "narrow", startedAt: 1_000, updatedAt: 100_000,
+			steps: [{ index: 0, workflowKey: "kid", agent: "researcher", label: "Kid", status: "running", runId: "run-narrow" }],
+		};
+		const child = {
+			asyncId: "run-narrow", asyncDir: "/tmp/run-narrow", parentWorkflowRunId: "wf-narrow", workflowKey: "kid", mode: "single", agents: ["researcher"], status: "running",
+			startedAt: 10_000, updatedAt: 100_000, turnCount: 4,
+			steps: [{ index: 0, agent: "researcher", label: "Kid", status: "running", model: "anthropic/claude-opus-4-5-20260501-super-long-model-name", thinking: "high", turnCount: 4, toolCount: 7, durationMs: 20_000 }],
+		};
+
+		const wide = buildWidgetLines([parent, child], theme, 200, true).join("\n");
+		assert.match(wide, /researcher \(anthropic\/claude-opus-4-5-20260501-super-long-model-name · thinking high\) · active · ⟳ 4/, `a wide row keeps the badge:\n${wide}`);
+		assert.match(wide, /^ {4}7 tool uses$/m, `a lane whose checklist has no tool count keeps the child's:\n${wide}`);
+
+		const narrow = buildWidgetLines([parent, child], theme, 90, true).join("\n");
+		assert.doesNotMatch(narrow, /claude-opus-4-5-20260501/, `a long badge is dropped first:\n${narrow}`);
+		assert.match(narrow, /researcher · active · ⟳ 4/, `the state and facts outlive the badge:\n${narrow}`);
+	});
+
+	it("cuts a long parallel child label before the child's stats", () => {
+		const longName = "review the whole render pipeline for width handling across every surface";
+		const job = {
+			asyncId: "par-long", asyncDir: "/tmp/par-long", mode: "parallel", status: "running", agents: ["reviewer", "scout"], startedAt: 1_000, updatedAt: 100_000,
+			steps: [
+				{ index: 0, agent: "reviewer", label: longName, sessionName: `reviewer: ${longName}`, status: "running", turnCount: 4, toolCount: 7, durationMs: 20_000 },
+				{ index: 1, agent: "scout", status: "running", turnCount: 1, toolCount: 2, durationMs: 5_000 },
+			],
+		};
+		for (const width of [80, 100]) {
+			const row = buildWidgetLines([job], theme, width).find((line) => line.includes("├─"));
+			assert.match(row ?? "", /running · ⟳ 4 · 7 tool uses · 20\.0s/, `${width} cols:\n${buildWidgetLines([job], theme, width).join("\n")}`);
+		}
+	});
+
+	it("states a job's model, turns and tool uses once, on its only child row", () => {
+		const job = {
+			asyncId: "run-once", asyncDir: "/tmp/once", status: "failed", mode: "single", agents: ["reviewer"], stepsTotal: 1,
+			startedAt: 1_000, updatedAt: 10_000, turnCount: 3, toolCount: 4,
+			steps: [{ index: 0, agent: "reviewer", status: "failed", model: "openai/gpt-5.5", thinking: "high", turnCount: 3, toolCount: 4, durationMs: 9_000, error: "boom" }],
+		};
+		const text = buildWidgetLines([job], theme, 160).join("\n");
+		assert.match(text, /Step 1\/1: reviewer \(openai\/gpt-5\.5 · thinking high\)/, `the child row carries the model:\n${text}`);
+		assert.equal(text.match(/gpt-5\.5/g)?.length, 1, `the model is stated once:\n${text}`);
+		assert.equal(text.match(/⟳ 3/g)?.length, 1, `the turn count is stated once:\n${text}`);
+		assert.equal(text.match(/4 tool uses/g)?.length, 1, `the tool count is stated once:\n${text}`);
+	});
+
+	it("sums a job row's turns across lanes and states none when a lane's count is unknown", () => {
+		const lane = (index: number, turns: number | undefined) => ({ index, agent: "reviewer", status: "running", description: `Slice ${index + 1}`, turnCount: turns, toolCount: 14, durationMs: 18_000 });
+		const job = (turns: Array<number | undefined>) => ({
+			asyncId: "run-sum", asyncDir: "/tmp/sum", status: "running", mode: "parallel", agents: ["reviewer", "reviewer", "reviewer"],
+			activeParallelGroup: true, runningSteps: 3, completedSteps: 0, stepsTotal: 3, startedAt: 82_000, updatedAt: 100_000,
+			// The runner publishes the busiest child's turns, never a total.
+			turnCount: 5, toolCount: 42, steps: turns.map((count, index) => lane(index, count)),
+		});
+
+		const summed = buildWidgetLines([job([5, 4, 3])], theme, 140).join("\n");
+		assert.match(summed, /⟳ 12 · 42 tool uses/, `the row states the lane totals:\n${summed}`);
+		assert.doesNotMatch(summed, /⟳ 5 · 42 tool uses/, `the runner's max is not presented as a total:\n${summed}`);
+
+		const unknown = buildWidgetLines([job([5, undefined, 3])], theme, 140).join("\n");
+		assert.doesNotMatch(unknown.split("\n")[1] ?? "", /⟳/, `an unknown lane suppresses the row's turn count:\n${unknown}`);
+	});
+
+	it("states no job turn total while a chain's parallel group runs, since the job holds only that group's steps", () => {
+		// Chain: step 1 took 5 turns and 7 tool uses; the active group's three lanes are at 2 turns and 3 tool uses each.
+		const lane = (index: number) => ({ index, agent: "worker", status: "running", turnCount: 2, toolCount: 3, durationMs: 9_000 });
+		const job = {
+			asyncId: "run-group", asyncDir: "/tmp/group", status: "running", mode: "chain", agents: ["worker", "worker", "worker"], chainStepCount: 2, currentStep: 1,
+			parallelGroups: [{ start: 1, count: 3, stepIndex: 1 }], hasParallelGroups: true, activeParallelGroup: true, stepsTotal: 3, runningSteps: 3, completedSteps: 0,
+			startedAt: 1_000, updatedAt: 100_000, turnCount: 5, toolCount: 16, totalTokens: { input: 1, output: 1, total: 40_000 }, steps: [lane(1), lane(2), lane(3)],
+		};
+		const other = { asyncId: "run-other", asyncDir: "/tmp/other", status: "running", mode: "single", agents: ["w"], startedAt: 1, updatedAt: 100_000, steps: [{ index: 0, agent: "w", status: "running" }] };
+		for (const jobs of [[job], [job, other]]) {
+			const lines = buildWidgetLines(jobs, theme, 140);
+			const row = lines.find((line) => /chain · step 2\/2/.test(line)) ?? "";
+			assert.match(row, /16 tool uses · 40k token/, `the job row keeps its run-wide stats:\n${lines.join("\n")}`);
+			assert.doesNotMatch(row, /⟳/, `the group's slice is not presented as the chain's turn total:\n${lines.join("\n")}`);
+		}
+	});
+
+	it("states a lane's turns as a sum of its agents, not the busiest one", () => {
+		const parent = {
+			asyncId: "wf-turns", asyncDir: "/tmp/wf-turns", mode: "workflow", status: "running", description: "turns", startedAt: 1_000, updatedAt: 100_000,
+			steps: [{ index: 0, workflowKey: "fan", agent: "fanner", label: "Fan out", status: "running", runId: "run-fan-turns" }],
+		};
+		const child = {
+			asyncId: "run-fan-turns", asyncDir: "/tmp/fan-turns", parentWorkflowRunId: "wf-turns", workflowKey: "fan", mode: "parallel", agents: ["a", "b", "c"], status: "running",
+			startedAt: 70_000, updatedAt: 100_000, toolCount: 42, totalTokens: { input: 1, output: 1, total: 9_000 },
+			// The runner publishes the busiest child's turns, never a total.
+			turnCount: 5,
+			steps: [0, 1, 2].map((index) => ({ index, agent: "abc"[index], status: "running", description: `Slice ${index + 1}`, turnCount: 5 - index, toolCount: 14, durationMs: 18_000 })),
+		};
+		const text = buildWidgetLines([parent, child], theme, 160, true).join("\n");
+		assert.match(text, /⟳ 12 · 42 tool uses · 9\.0k token/, `the lane's turns are its agents' total:\n${text}`);
+	});
+
+	it("keeps a parallel row's model when only its trailing text is long", () => {
+		const longTask = "Investigate every consumer of the checkout summary endpoint and report which callers pass a cart id the service cannot resolve";
+		const step = (index: number) => ({ index, agent: "scout", status: "running", description: longTask, model: "openai/gpt-5.6", thinking: "medium", turnCount: 4, toolCount: 5, durationMs: 20_000, currentTool: "grep" });
+		const job = {
+			asyncId: "run-wide", asyncDir: "/tmp/wide", status: "running", mode: "parallel", agents: ["scout", "scout", "scout"],
+			activeParallelGroup: true, runningSteps: 3, completedSteps: 0, stepsTotal: 3, startedAt: 80_000, updatedAt: 100_000,
+			steps: [step(0), step(1), step(2)],
+		};
+		const text = buildWidgetLines([job], theme, 200).join("\n");
+		assert.match(text, /Agent 1\/3: .*\(openai\/gpt-5\.6 · thinking medium\) · running/, `the badge survives a long task:\n${text}`);
+	});
+
+	it("states a workflow's own summed turns even when a lane never reported one", () => {
+		const workflow = {
+			asyncId: "wf-sum", asyncDir: "/tmp/wf-sum", mode: "workflow", status: "running", description: "sum", startedAt: 1_000, updatedAt: 100_000,
+			// A workflow publishes the sum of its steps, not the busiest one.
+			turnCount: 12, toolCount: 21,
+			steps: [
+				{ index: 0, workflowKey: "a", agent: "scout", label: "A", status: "complete", turnCount: 5, toolCount: 7, durationMs: 1_000 },
+				{ index: 1, workflowKey: "b", agent: "scout", label: "B", status: "running", turnCount: 7, toolCount: 14, durationMs: 2_000 },
+				// Failed before its first turn, so it carries no count at all.
+				{ index: 2, workflowKey: "c", agent: "scout", label: "C", status: "failed" },
+			],
+		};
+		const expanded = buildWidgetLines([workflow], theme, 160, true).join("\n");
+		assert.match(expanded, /⟳ 12/, `the card states the workflow's own total:\n${expanded}`);
+
+		const compact = buildWidgetLines([workflow], theme, 160).join("\n");
+		assert.match(compact, /⟳ 12/, `the compact card states it too:\n${compact}`);
+	});
+
+	it("states a chat total's turn count as the sum of its rows", async () => {
+		const { renderSubagentResult } = await import("../../src/tui/render.ts") as {
+			renderSubagentResult: (result: unknown, options: { expanded: boolean }, widgetTheme: typeof theme) => { render(width: number): string[] };
+		};
+		const usage = { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 4 };
+		const result = {
+			content: [],
+			details: {
+				mode: "parallel", context: "fresh",
+				results: [
+					{ index: 0, agent: "reviewer", task: "One", context: "fresh", exitCode: 0, usage, progress: { index: 0, agent: "reviewer", task: "One", status: "running", toolCount: 3, tokens: 900, durationMs: 1_000, turnCount: 4, recentTools: [], recentOutput: [] } },
+					{ index: 1, agent: "reviewer", task: "Two", context: "fresh", exitCode: 0, usage },
+				],
+			},
+		};
+
+		const rows = renderSubagentResult(result, { expanded: true }, theme).render(200);
+		assert.match(rows[0] ?? "", /⟳ 8/, `the header sums its children:\n${rows.join("\n")}`);
+	});
+
+	it("keeps an external runner, each stage's duration and the workflow's tokens", () => {
+		const workflow = {
+			asyncId: "wf-ext", asyncDir: "/tmp/wf-ext", mode: "workflow", status: "running", description: "external", startedAt: 1_000, updatedAt: 100_000,
+			totalTokens: { input: 1, output: 1, total: 77_000_000 },
+			preflight: { version: 1, coverage: "complete", lanes: [{ key: "alpha" }] },
+			steps: [
+				{ index: 0, workflowKey: "ext", agent: "codex", label: "External", status: "running", durationMs: 60_000, turnCount: 4, runner: { type: "external-cli" }, externalProcess: { startedAt: 1_000, durationMs: 42_000, stdoutPath: "/o", stderrPath: "/e" } },
+				{ index: 1, workflowKey: "alpha.writer", agent: "worker", label: "Write", status: "complete", durationMs: 7_000 },
+				{ index: 2, workflowKey: "alpha.check", agent: "reviewer", label: "Check", status: "failed", durationMs: 13_000, toolCount: 5 },
+			],
+		};
+		const lines = buildWidgetLines([workflow], theme, 200, true);
+		const text = lines.join("\n");
+		assert.match(lines[1] ?? "", /77M token/, `the workflow's tokens stay on its stats line:\n${text}`);
+		assert.match(text, /^ {4}external-cli · 42\.0s$/m, `the external runner and its own elapsed time:\n${text}`);
+		assert.match(text, /[├└]─ ext .*⟳ 4/, `the lane row states the turn count its evidence line no longer repeats:\n${text}`);
+		assert.match(text, /alpha\.check · reviewer · failed · 5 tool uses · 13\.0s/, `each unfinished stage keeps its own duration:\n${text}`);
+	});
+
+	it("keeps each stage's context chip on its own stage row", () => {
+		const workflow = {
+			asyncId: "wf-ctx", asyncDir: "/tmp/wf-ctx", mode: "workflow", status: "running", description: "mixed context", startedAt: 1_000, updatedAt: 100_000,
+			preflight: { version: 1, coverage: "complete", lanes: [{ key: "alpha" }] },
+			steps: [
+				{ index: 0, workflowKey: "alpha.writer", agent: "worker", label: "Write", status: "complete", context: "fresh", durationMs: 7_000, error: "left a stub" },
+				{ index: 1, workflowKey: "alpha.check", agent: "reviewer", label: "Check", status: "running", context: "fork", durationMs: 13_000 },
+			],
+		};
+		const text = buildWidgetLines([workflow], theme, 200, true).join("\n");
+		// Canonical order puts the context badge after the identity, and the stage's detail line does not repeat it.
+		assert.match(text, /alpha\.writer · worker \[fresh\] · complete/, text);
+		assert.match(text, /alpha\.check · reviewer \[fork\] · active/, text);
+		const check = text.slice(text.indexOf("alpha.check"));
+		assert.equal((check.split("\n").slice(0, 3).join("\n").match(/\[fork\]/g) ?? []).length, 1, check);
+	});
+
+	it("keeps what a finished lane still has to say: its error, an open gate or warning, a blocked acceptance", () => {
+		const done = (key: string, index: number, extra: Record<string, unknown> = {}) => ({ index, workflowKey: key, agent: `agent-${key}`, label: `Lane ${key}`, status: "complete", durationMs: 1_000, ...extra });
+		const parent = {
+			asyncId: "wf-dp", asyncDir: "/tmp/wf-dp", mode: "workflow", status: "running", description: "done problems", startedAt: 1_000, updatedAt: 100_000,
+			steps: [
+				done("erred", 0, { error: "wrote a partial file" }),
+				done("gated", 1, { acceptance: { status: "review-required" } }),
+				done("watched", 2, { watchdog: { phase: "active", warnings: [{ id: "w1", severity: "blocker", importance: "high", message: "loop" }] } }),
+				done("ok1", 3), done("ok2", 4), done("ok3", 5), done("ok4", 6), done("ok5", 7),
+				done("rejected", 8, { runId: "run-rejected", acceptance: { status: "rejected" } }),
+				done("reviewed", 9, { runId: "run-reviewed" }),
+			],
+		};
+		const child = (key: string, extra: Record<string, unknown> = {}) => ({
+			asyncId: `run-${key}`, asyncDir: `/tmp/run-${key}`, parentWorkflowRunId: "wf-dp", workflowKey: key, mode: "single", agents: [`agent-${key}`], status: "complete", startedAt: 10_000, updatedAt: 50_000,
+			steps: [{ index: 0, agent: `agent-${key}`, label: `Lane ${key}`, status: "complete", ...extra }],
+		});
+		const lines = buildWidgetLines([parent, child("rejected"), child("reviewed", { review: { status: "blockers" } })], theme, 200, true);
+		const text = lines.join("\n");
+		assert.match(lines[1] ?? "", /9\/10 done · 1 blocked/, `a rejected acceptance is not done:\n${text}`);
+		assert.match(text, /[├└]─ rejected ! /, text);
+		assert.match(text, /[├└]─ erred ✓ [^\n]*\n {4}error: wrote a partial file/, text);
+		assert.match(text, /[├└]─ gated ✓ [^\n]*\n {4}gate:acceptance review · next:review output/, text);
+		assert.match(text, /[├└]─ watched ✓ [^\n]*\n {4}next:resolve watchdog blockers[^\n]*\[wd:1\]/, text);
+		assert.match(text, /[├└]─ reviewed ✓ [^\n]*\n {4}gate:review blockers · next:resolve review blockers/, text);
+		assert.match(text, /… 1 earlier done/, `only plain finished lanes fold:\n${text}`);
+		assert.doesNotMatch(text, /ref:ok/, `a plain finished lane stays one row:\n${text}`);
+	});
+
+	it("keeps a problem on any agent of a finished lane's child, or on any stage, and never folds that lane", () => {
+		const done = (key: string, index: number, extra: Record<string, unknown> = {}) => ({ index, workflowKey: key, agent: `agent-${key}`, label: `Lane ${key}`, status: "complete", durationMs: 1_000, ...extra });
+		const parent = {
+			asyncId: "wf-la", asyncDir: "/tmp/wf-la", mode: "workflow", status: "running", description: "later agents", startedAt: 1_000, updatedAt: 100_000,
+			preflight: { version: 1, coverage: "complete", lanes: [{ key: "staged" }] },
+			steps: [
+				done("fan", 0, { runId: "run-fan" }), done("relay", 1, { runId: "run-relay" }),
+				done("staged.one", 2), done("staged.two", 3, { error: "second stage broke" }),
+				done("ok1", 4), done("ok2", 5), done("ok3", 6), done("ok4", 7), done("ok5", 8), done("ok6", 9),
+			],
+		};
+		const child = (key: string, mode: string, second: Record<string, unknown>) => ({
+			asyncId: `run-${key}`, asyncDir: `/tmp/run-${key}`, parentWorkflowRunId: "wf-la", workflowKey: key, mode, agents: ["first", "second"], status: "complete", startedAt: 10_000, updatedAt: 50_000,
+			steps: [{ index: 0, agent: "first", label: "First", status: "complete" }, { index: 1, agent: "second", label: "Second", status: "complete", ...second }],
+		});
+		const lines = buildWidgetLines([
+			parent,
+			child("fan", "parallel", { review: { status: "blockers" } }),
+			child("relay", "chain", { watchdog: { phase: "active", warnings: [{ id: "w1", severity: "blocker", importance: "high", message: "loop" }] }, error: "relay output missing" }),
+		], theme, 200, true);
+		const text = lines.join("\n");
+		assert.match(text, /[├└]─ fan ✓ [^\n]*\n {4}second: gate:review blockers · next:resolve review blockers/, `the second agent's open gate:\n${text}`);
+		assert.match(text, /[├└]─ relay ✓ [^\n]*\n {4}second: next:resolve watchdog blockers[^\n]*\[wd:1\]\n {4}second: error: relay output missing/, `the second agent's warning and error:\n${text}`);
+		assert.match(text, /[├└]─ staged ✓ [^\n]*\n[^\n]*staged\.two[^\n]*\n {4}error: second stage broke/, `the second stage's error:\n${text}`);
+		assert.match(text, /… 2 earlier done/, `only the six plain finished lanes fold, down to four:\n${text}`);
+	});
+
+	describe("a lane whose child is a sequential chain keeps each agent's evidence", () => {
+		const chainLane = (status: string, statuses: [string, string, string], middle: Record<string, unknown>) => {
+			const parent = {
+				asyncId: "wf-chain", asyncDir: "/tmp/wf-chain", mode: "workflow", status: "running", description: "chain lane", startedAt: 1_000, updatedAt: 100_000,
+				steps: [{ index: 0, workflowKey: "relay", agent: "owner", label: "Relay", status: status === "running" ? "running" : status, runId: "run-relay" }],
+			};
+			const child = {
+				asyncId: "run-relay", asyncDir: "/tmp/run-relay", parentWorkflowRunId: "wf-chain", workflowKey: "relay", mode: "chain", agents: ["scout", "writer", "checker"],
+				status, startedAt: 10_000, updatedAt: 90_000, chainStepCount: 3, stepsTotal: 3, currentStep: 1,
+				steps: [
+					{ index: 0, agent: "scout", label: "Scout", status: statuses[0] },
+					{ index: 1, agent: "writer", label: "Write", status: statuses[1], ...middle },
+					{ index: 2, agent: "checker", label: "Check", status: statuses[2] },
+				],
+			};
+			return buildWidgetLines([parent, child], theme, 200, true).join("\n");
+		};
+
+		it("keeps a failed agent's error", () => {
+			const text = chainLane("failed", ["complete", "failed", "pending"], { error: "writer could not open the draft" });
+			assert.match(text, /Step 2\/3: writer · failed[\s\S]*error: writer could not open the draft/, text);
+		});
+
+		it("keeps a failed agent's execution error", () => {
+			const text = chainLane("failed", ["complete", "failed", "pending"], { execution: { status: "failed", success: false, exitCode: 1, error: "writer exited with code 1" } });
+			assert.match(text, /Step 2\/3: writer · failed[\s\S]*error: writer exited with code 1/, text);
+		});
+
+		it("keeps the running agent's recent output", () => {
+			const text = chainLane("running", ["complete", "running", "pending"], { recentOutput: ["drafted section two"] });
+			assert.match(text, /Step 2\/3: writer · running[\s\S]*drafted section two/, text);
+		});
+	});
+
+	it("leaves a lane's workspace out of the expanded workflow card when it is the session directory (#3434)", () => {
+		const session = "/home/operator/project";
+		const parent = {
+			asyncId: "wf-cwd", asyncDir: "/tmp/wf-cwd", mode: "workflow", status: "running", description: "workspaces", startedAt: 1_000, updatedAt: 100_000, cwd: session,
+			steps: [
+				{ index: 0, workflowKey: "solo", agent: "worker", label: "Solo", status: "running" },
+				{ index: 1, workflowKey: "kid", agent: "reviewer", label: "Kid", status: "running", runId: "run-kid" },
+				{ index: 2, workflowKey: "fan", agent: "fanner", label: "Fan", status: "running", runId: "run-fan" },
+				{ index: 3, workflowKey: "gated", agent: "checker", label: "Gated", status: "complete", durationMs: 1_000, acceptance: { status: "review-required" } },
+				{ index: 4, workflowKey: "elsewhere", agent: "writer", label: "Elsewhere", status: "running", runId: "run-elsewhere" },
+			],
+		};
+		const child = (key: string, mode: string, cwd: string, steps: Array<Record<string, unknown>>) => ({
+			asyncId: `run-${key}`, asyncDir: `/tmp/run-${key}`, parentWorkflowRunId: "wf-cwd", workflowKey: key, mode, agents: steps.map((step) => step.agent), status: "running", startedAt: 10_000, updatedAt: 100_000, cwd, steps,
+		});
+		const text = buildWidgetLines([
+			parent,
+			child("kid", "single", session, [{ index: 0, agent: "reviewer", label: "Kid", status: "running" }]),
+			child("fan", "parallel", session, [{ index: 0, agent: "left", label: "Left", status: "running" }, { index: 1, agent: "right", label: "Right", status: "running" }]),
+			child("elsewhere", "single", "/home/operator/worktree", [{ index: 0, agent: "writer", label: "Elsewhere", status: "running" }]),
+		], theme, 200, true, undefined, session).join("\n");
+		assert.doesNotMatch(text, /workspace:~?\/home\/operator\/project|workspace:[^\n]*project/, `the session directory is not repeated on any lane line:\n${text}`);
+		assert.match(text, /workspace:[^\n]*worktree/, `another directory is still shown:\n${text}`);
+		assert.match(text, /[├└]─ gated ✓ [^\n]*\n {4}gate:acceptance review · next:review output(\n|$)/, `the finished lane keeps its gate:\n${text}`);
+	});
+
 	it("folds the oldest done lanes so the active and newest lanes stay visible (#3118)", () => {
 		const keys = Array.from({ length: 15 }, (_, index) => `s${String(index + 1).padStart(2, "0")}`);
 		const workflow = { asyncId: "wf", asyncDir: "/tmp/wf", mode: "workflow", status: "running",
 			steps: keys.map((key, index) => ({ index, workflowKey: key, agent: "worker", label: `Implement ${key}`, status: index < 14 ? "complete" : "running" })) };
 
 		const expanded = buildWidgetLines([workflow], theme, 160, true);
-		const checklist = expanded.findIndex((line) => line.includes("Checklist 14/15 done"));
-		assert.match(expanded[checklist + 1] ?? "", /bottleneck · Implement s15/, expanded.join("\n"));
-		assert.match(expanded.join("\n"), /… 10 earlier done\n.*✓ Implement s11 · worker/);
-		assert.match(expanded.join("\n"), /✓ Implement s14 · worker/);
-		assert.doesNotMatch(expanded.join("\n"), /✓ Implement s01 · worker/);
+		assert.match(expanded[1] ?? "", /^\s+\S+ 14\/15 done · 1 active/, expanded.join("\n"));
+		// One row per lane: the active lane leads, the newest done lanes follow, older history folds.
+		assert.match(expanded.join("\n"), /… 10 earlier done\n[\s\S]*s11 ✓ worker · Implement s11/);
+		assert.match(expanded.join("\n"), /s14 ✓ worker · Implement s14/);
+		assert.match(expanded.join("\n"), /s15 ● worker · active · Implement s15/, "the active lane stays last in list order");
+		assert.doesNotMatch(expanded.join("\n"), /s01/);
+		assert.equal(expanded.filter((line) => line.includes("14/15 done")).length, 1, "counts appear once");
 
 		resetWidgetLayout();
 		withStdoutSize(26, 120, () => {
@@ -1522,7 +2169,7 @@ describe("subagent async widget rendering", () => {
 
 			const lines = renderWidgetLines(ui.widgets.at(-1));
 			assert.equal(lines.length, 1);
-			assert.match(lines[0] ?? "", /subagents \(1\/1 running [\dhms]+\)/);
+			assert.match(lines[0] ?? "", /subagents \(1 agent running [\dhms]+\)/);
 		});
 		resetWidgetLayout();
 	});
@@ -1549,9 +2196,48 @@ describe("subagent async widget rendering", () => {
 			assert.match(text, /async subagent parallel · background/);
 			assert.match(text, /parallel group · 1 agent running · 0\/1 done/);
 			assert.match(text, /reviewer · running/);
-			assert.doesNotMatch(text, /subagents \(1\/1 running/);
+			assert.doesNotMatch(text, /subagents \(1 agent running/);
 		});
 		resetWidgetLayout();
+	});
+
+	it("points the expanded card's cut-off line to /subagents-fleet only when that command exists", () => {
+		const agents = Array.from({ length: 12 }, (_, index) => `reviewer${index}`);
+		const job = {
+			asyncId: "run-expanded-cutoff",
+			asyncDir: "/tmp/run-expanded-cutoff",
+			status: "running",
+			mode: "parallel",
+			agents,
+			activeParallelGroup: true,
+			runningSteps: agents.length,
+			completedSteps: 0,
+			stepsTotal: agents.length,
+			steps: agents.map((agent, index) => ({ index, agent, status: "running", currentTool: "read" })),
+		};
+		const render = (fleetCommand: boolean | undefined, width: number): string[] => {
+			resetWidgetLayout();
+			return withStdoutSize(20, width, () => {
+				const ui = createUiContext();
+				ui.ctx.ui.getToolsExpanded = () => true;
+				renderWidget(ui.ctx as never, [job], false, "adaptive", fleetCommand);
+				return renderWidgetLines(ui.widgets.at(-1), width);
+			});
+		};
+		try {
+			const withFleet = render(true, 120);
+			assert.match(withFleet.at(-1) ?? "", /… \d+ live-detail lines hidden · see \/subagents-fleet/);
+			const withoutFleet = render(undefined, 120);
+			assert.match(withoutFleet.at(-1) ?? "", /… \d+ live-detail lines hidden/);
+			assert.doesNotMatch(withoutFleet.join("\n"), /subagents-fleet/);
+			for (const width of [40, 20]) {
+				const narrow = render(true, width);
+				assert.match(narrow.at(-1) ?? "", /… \d+ live-det/);
+				for (const line of narrow) assert.ok(visibleWidth(line) <= width, `line wider than ${width}: ${line}`);
+			}
+		} finally {
+			resetWidgetLayout();
+		}
 	});
 
 	it("updates component expansion state without reinstalling the widget", () => {
@@ -1578,7 +2264,7 @@ describe("subagent async widget rendering", () => {
 			expanded = true;
 			const expandedText = component.render(180).join("\n");
 
-			assert.match(collapsed, /subagents \(1\/1 running [\dhms]+\)/);
+			assert.match(collapsed, /subagents \(1 agent running [\dhms]+\)/);
 			assert.doesNotMatch(collapsed, /parallel group · 1 agent running/);
 			assert.match(expandedText, /parallel group · 1 agent running · 0\/1 done/);
 			assert.match(expandedText, /reviewer · running/);
@@ -1694,8 +2380,8 @@ describe("subagent async widget rendering", () => {
 		], theme, 180);
 
 		const text = lines.join("\n");
-		assert.match(text, /reviewer · running \(openai-codex\/gpt-5\.5 · thinking high\)/);
-		assert.match(text, /scout · running \(anthropic\/claude-haiku-4-5 · thinking low\)/);
+		assert.match(text, /reviewer \(openai-codex\/gpt-5\.5 · thinking high\) · running/);
+		assert.match(text, /scout \(anthropic\/claude-haiku-4-5 · thinking low\) · running/);
 		assert.doesNotMatch(text, /gpt-5\.5:high/);
 	});
 

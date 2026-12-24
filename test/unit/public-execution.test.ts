@@ -7,6 +7,7 @@ describe("public subagent execution normalization", () => {
 		assert.deepEqual(normalizePublicSubagentExecution({ workflowScript: "return 1", globalConcurrencyLimit: 4, maxSubagentSpawnsPerRun: 8 }), { ok: true, params: { workflowScript: "return 1", globalConcurrencyLimit: 4, maxSubagentSpawnsPerRun: 8 } });
 		assert.deepEqual(normalizePublicSubagentExecution({ workflowScript: "return args.task", args: { task: "review" } }), { ok: true, params: { workflowScript: "return args.task", args: { task: "review" } } });
 		assert.deepEqual(normalizePublicSubagentExecution({ workflow: "review", args: { task: "Review this" } }), { ok: true, params: { workflow: "review", args: { task: "Review this" } } });
+		assert.deepEqual(normalizePublicSubagentExecution({ workflow: "parallel", args: { tasks: [] }, globalConcurrencyLimit: 1 }), { ok: true, params: { workflow: "parallel", args: { tasks: [] }, globalConcurrencyLimit: 1 } });
 		assert.deepEqual(normalizePublicSubagentExecution({ workflowScript: "return 1", preflight: { version: 1, lanes: [] } }), { ok: true, params: { workflowScript: "return 1", preflight: { version: 1, lanes: [] } } });
 		assert.deepEqual(normalizePublicSubagentExecution({ workflow: "workflows/review.js", globalConcurrencyLimit: 2 }), { ok: true, params: { workflow: "workflows/review.js", globalConcurrencyLimit: 2 } });
 		assert.deepEqual(normalizePublicSubagentExecution({ workflow: "workflows/review.js", args: { task: "review" } }), { ok: true, params: { workflow: "workflows/review.js", args: { task: "review" } } });
@@ -54,7 +55,6 @@ describe("public subagent execution normalization", () => {
 			},
 		});
 		assert.deepEqual(normalizePublicSubagentExecution({ action: " list " }), { ok: true, params: { action: "list" } });
-		assert.deepEqual(normalizePublicSubagentExecution({ action: " list ", capabilities: true }), { ok: true, params: { action: "list", capabilities: true } });
 		assert.deepEqual(
 			normalizePublicSubagentExecution({ action: " validate ", workflowScript: "return args.task", args: { task: "review" } }),
 			{ ok: true, params: { action: "validate", workflowScript: "return args.task", args: { task: "review" } } },
@@ -103,7 +103,7 @@ describe("public subagent execution normalization", () => {
 	it("rejects the removed workflowScriptPath field and names the path form", () => {
 		const result = normalizePublicSubagentExecution({ workflowScriptPath: "workflow.js" });
 		assert.equal(result.ok, false);
-		if (!result.ok) assert.match(result.error, /workflowScriptPath was removed.*workflow: "\.\/path\/to\/script\.js"/);
+		if (!result.ok) assert.match(result.error, /workflowScriptPath was removed.*subagent_workflow\(\{file:"\.\/path\/to\/script\.js"\}\)/);
 	});
 
 	it("rejects named workflow combinations and caller-controlled provenance fields", () => {
@@ -158,7 +158,10 @@ describe("public subagent execution normalization", () => {
 	it("rejects preflight without a workflow input", () => {
 		const result = normalizePublicSubagentExecution({ agent: "worker", preflight: { version: 1, lanes: [] } });
 		assert.equal(result.ok, false);
-		if (!result.ok) assert.match(result.error, /preflight requires workflow: true or a workflow script path/);
+		if (!result.ok) assert.equal(result.error, "preflight requires a workflow script (script, file, or the reply's ```js workflow block).");
+		const named = normalizePublicSubagentExecution({ workflow: "review", args: { task: "x" }, maxSubagentSpawnsPerRun: 3 });
+		assert.equal(named.ok, false);
+		if (!named.ok) assert.match(named.error, /^Workflow capacity overrides are only supported on a top-level call that runs a workflow script \(script, file, or the reply's ```js workflow block\); named workflow calls accept globalConcurrencyLimit only/);
 	});
 
 	it("rejects private run fan-out fields at the public boundary", () => {
