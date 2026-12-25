@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { setupAbortResumeParams } from "../../src/workflows/scripted-workflow.ts";
 import { prepareWorkflowLaunchParams } from "../../src/runs/foreground/subagent-executor.ts";
@@ -38,11 +37,4 @@ test("revival boundary keeps the 90-second tool deadline for lane and judge", ()
 		assert.equal(revival.timeoutMs, 1_200_000);
 		assert.equal(revival.toolTimeoutMs, 90_000);
 	}
-});
-
-test("revival options forward toolTimeoutMs beside timeoutMs", () => {
-	const source = readFileSync(new URL("../../src/runs/foreground/subagent-executor.ts", import.meta.url), "utf8");
-	const at = source.indexOf("...(resumeTimeout.timeoutMs !== undefined ? { timeoutMs: resumeTimeout.timeoutMs } : {}),");
-	assert.notEqual(at, -1);
-	assert.match(source.slice(at, at + 280), /toolTimeoutMs: input\.params\.toolTimeoutMs/);
 });
