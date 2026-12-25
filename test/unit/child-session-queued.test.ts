@@ -33,7 +33,7 @@ describe("childSessionHasQueuedMessages", () => {
 	});
 });
 
-const memoryLaunch = { cwd: process.cwd(), storage: { kind: "memory" as const }, extensionPaths: [], ambientExtensions: false, hooks: [], noSkills: true, noContextFiles: true, runtime: { fanoutChild: false, depth: 1, waitTool: { enabled: false }, fast: false } as ChildSessionLaunch["runtime"] };
+const memoryLaunch = { cwd: process.cwd(), storage: { kind: "memory" as const }, extensionPaths: [], ambientExtensions: false, hooks: [], noSkills: true, noContextFiles: true, runtime: { fanoutChild: false, depth: 1 } as ChildSessionLaunch["runtime"] };
 const factoryOver = (session: unknown) => createDefaultChildSessionFactory({ loadPiCodingAgent: async () => ({
 	ModelRuntime: { create: async () => ({}) }, SettingsManager: { create: () => ({}) },
 	DefaultResourceLoader: class { async reload() {} }, SessionManager: { inMemory: () => ({}) },
@@ -122,7 +122,7 @@ describe("default factory queued-message probe", () => {
 				resolveCliModel: () => { modelResolved = true; return {}; },
 			} as unknown as PiCodingAgentModule),
 		});
-		await assert.rejects(() => factory.create({ cwd: process.cwd(), storage: { kind: "memory" }, model: "provider/model", extensionPaths: [requiredPath], requiredExtensions: [{ id: "provider", path: requiredPath }], ambientExtensions: false, hooks: [], noSkills: true, noContextFiles: true, runtime: { fanoutChild: false, depth: 1, waitTool: { enabled: false }, fast: false } as ChildSessionLaunch["runtime"] }), /Required child extension failed to load/);
+		await assert.rejects(() => factory.create({ cwd: process.cwd(), storage: { kind: "memory" }, model: "provider/model", extensionPaths: [requiredPath], requiredExtensions: [{ id: "provider", path: requiredPath }], ambientExtensions: false, hooks: [], noSkills: true, noContextFiles: true, runtime: { fanoutChild: false, depth: 1 } as ChildSessionLaunch["runtime"] }), /Required child extension failed to load/);
 		assert.equal(modelResolved, false);
 	});
 
@@ -135,7 +135,7 @@ describe("default factory queued-message probe", () => {
 			DefaultResourceLoader: class { async reload() {} getExtensions() { return { extensions: [], errors: [], runtime: { pendingProviderRegistrations: [{ name: "required", config: {}, extensionPath: requiredPath }], pendingNativeProviderRegistrations: [] } }; } },
 			resolveCliModel: () => { modelResolved = true; return {}; },
 		} as unknown as PiCodingAgentModule) });
-		await assert.rejects(() => factory.create({ cwd: process.cwd(), storage: { kind: "memory" }, model: "provider/model", extensionPaths: [requiredPath], requiredExtensions: [{ id: "provider", path: requiredPath }], ambientExtensions: false, hooks: [], noSkills: true, noContextFiles: true, runtime: { fanoutChild: false, depth: 1, waitTool: { enabled: false }, fast: false } as ChildSessionLaunch["runtime"] }), /provider registration failed.*bad provider/);
+		await assert.rejects(() => factory.create({ cwd: process.cwd(), storage: { kind: "memory" }, model: "provider/model", extensionPaths: [requiredPath], requiredExtensions: [{ id: "provider", path: requiredPath }], ambientExtensions: false, hooks: [], noSkills: true, noContextFiles: true, runtime: { fanoutChild: false, depth: 1 } as ChildSessionLaunch["runtime"] }), /provider registration failed.*bad provider/);
 		assert.equal(modelResolved, false);
 	});
 
@@ -143,7 +143,7 @@ describe("default factory queued-message probe", () => {
 		const events: string[] = [];
 		const definition = { provider: "router", id: "auto", name: "Auto", route: async () => ({}) };
 		const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => ({
-			ModelRuntime: { create: async () => ({ registerVirtualModel: (received: unknown) => { events.push(`virtual:${JSON.stringify(received)}`); }, registerProvider: () => { events.push("provider"); }, refresh: async () => { events.push("refresh"); } }) },
+			ModelRuntime: { create: async () => ({ registerVirtualModel: (received: unknown) => { events.push(`virtual:${JSON.stringify(received)}`); }, registerProvider: () => { events.push("provider"); }, refresh: async () => { events.push("refresh"); }, getModels: () => [] }) },
 			SettingsManager: { create: () => ({}) },
 			DefaultResourceLoader: class { async reload() {} getExtensions() { return { extensions: [], errors: [], runtime: { pendingProviderRegistrations: [], pendingNativeProviderRegistrations: [], pendingVirtualModelRegistrations: [{ definition, extensionPath: "/tmp/router.ts" }] } }; } },
 			SessionManager: { inMemory: () => ({}) },
@@ -172,7 +172,7 @@ describe("default factory queued-message probe", () => {
 			hooks: [],
 			noSkills: true,
 			noContextFiles: true,
-			runtime: { fanoutChild: false, depth: 1, waitTool: { enabled: false }, fast: false } as ChildSessionLaunch["runtime"],
+			runtime: { fanoutChild: false, depth: 1 } as ChildSessionLaunch["runtime"],
 		});
 		assert.ok(child);
 		assert.deepEqual(events, [`virtual:${JSON.stringify(definition)}`, "refresh", "resolve"]);
@@ -187,16 +187,16 @@ describe("default factory queued-message probe", () => {
 			DefaultResourceLoader: class { async reload() {} getExtensions() { return { extensions: [], errors: [], runtime: { pendingProviderRegistrations: [], pendingNativeProviderRegistrations: [], pendingVirtualModelRegistrations: [{ definition: {}, extensionPath: requiredPath }] } }; } },
 			resolveCliModel: () => { modelResolved = true; return {}; },
 		} as unknown as PiCodingAgentModule) });
-		await assert.rejects(() => factory.create({ cwd: process.cwd(), storage: { kind: "memory" }, model: "router/auto", extensionPaths: [requiredPath], requiredExtensions: [{ id: "router", path: requiredPath }], ambientExtensions: false, hooks: [], noSkills: true, noContextFiles: true, runtime: { fanoutChild: false, depth: 1, waitTool: { enabled: false }, fast: false } as ChildSessionLaunch["runtime"] }), /virtual model registration failed.*bad virtual model/);
+		await assert.rejects(() => factory.create({ cwd: process.cwd(), storage: { kind: "memory" }, model: "router/auto", extensionPaths: [requiredPath], requiredExtensions: [{ id: "router", path: requiredPath }], ambientExtensions: false, hooks: [], noSkills: true, noContextFiles: true, runtime: { fanoutChild: false, depth: 1 } as ChildSessionLaunch["runtime"] }), /virtual model registration failed.*bad virtual model/);
 		assert.equal(modelResolved, false);
 	});
 
-	it("rejects a child whose required extension fails during session_start, but not one whose ordinary extension does", async () => {
+	it("rejects a child whose required extension fails during session_start, but not one whose ordinary extension does or whose MCP server nothing connects", async () => {
 		const requiredPath = "/tmp/required-policy.mjs";
 		const ordinaryPath = "/tmp/ordinary.mjs";
 		const reported: string[] = [];
 		const lifecycle: string[] = [];
-		const createFactory = (failingPath: string) => createDefaultChildSessionFactory({ loadPiCodingAgent: async () => ({
+		const createFactory = (failingPath: string, event = "session_start", error = "policy init failed") => createDefaultChildSessionFactory({ loadPiCodingAgent: async () => ({
 			ModelRuntime: { create: async () => ({ refresh: async () => {} }) },
 			SettingsManager: { create: () => ({}) },
 			DefaultResourceLoader: class { async reload() {} getExtensions() { return { extensions: [{ path: requiredPath, resolvedPath: requiredPath }, { path: ordinaryPath, resolvedPath: ordinaryPath }], errors: [], runtime: { pendingProviderRegistrations: [], pendingNativeProviderRegistrations: [] } }; } },
@@ -204,7 +204,7 @@ describe("default factory queued-message probe", () => {
 			resolveCliModel: () => ({}),
 			createAgentSession: async () => ({
 				session: {
-					bindExtensions: async ({ onError }: { onError: (error: { extensionPath: string; event: string; error: string }) => void }) => { onError({ extensionPath: failingPath, event: "session_start", error: "policy init failed" }); },
+					bindExtensions: async ({ onError }: { onError: (error: { extensionPath: string; event: string; error: string }) => void }) => { onError({ extensionPath: failingPath, event, error }); },
 					dispose() { lifecycle.push("dispose"); },
 					extensionRunner: { hasHandlers: (event: string) => event === "session_shutdown", emit: async ({ type }: { type: string }) => { lifecycle.push(type); } },
 					subscribe: () => () => {},
@@ -213,11 +213,12 @@ describe("default factory queued-message probe", () => {
 				},
 			}),
 		}) as unknown as PiCodingAgentModule });
-		const launch = { cwd: process.cwd(), storage: { kind: "memory" }, extensionPaths: [requiredPath, ordinaryPath], requiredExtensions: [{ id: "policy", path: requiredPath }], ambientExtensions: false, hooks: [], noSkills: true, noContextFiles: true, onExtensionError: ({ extensionPath, event }) => { if (event === "session_start") reported.push(extensionPath); }, runtime: { fanoutChild: false, depth: 1, waitTool: { enabled: false }, fast: false } as ChildSessionLaunch["runtime"] } satisfies ChildSessionLaunch;
+		const launch = { cwd: process.cwd(), storage: { kind: "memory" }, extensionPaths: [requiredPath, ordinaryPath], requiredExtensions: [{ id: "policy", path: requiredPath }], ambientExtensions: false, hooks: [], noSkills: true, noContextFiles: true, onExtensionError: ({ extensionPath, event }) => { if (extensionPath !== "<loader>") reported.push(`${extensionPath} ${event}`); }, runtime: { fanoutChild: false, depth: 1 } as ChildSessionLaunch["runtime"] } satisfies ChildSessionLaunch;
 		await assert.rejects(() => createFactory(requiredPath).create(launch), /Required child extension failed during startup: \/tmp\/required-policy\.mjs \(session_start\): policy init failed/);
 		assert.deepEqual(lifecycle, ["session_shutdown", "dispose"]);
 		assert.ok(await createFactory(ordinaryPath).create(launch));
-		assert.deepEqual(reported, [requiredPath, ordinaryPath]);
+		assert.ok(await createFactory(requiredPath, "register_mcp_server", 'MCP server "demo" is registered, but no loaded extension connects MCP servers').create(launch));
+		assert.deepEqual(reported, [`${requiredPath} session_start`, `${ordinaryPath} session_start`, `${requiredPath} register_mcp_server`]);
 	});
 
 	it("reports no queued messages for an agent-less wrapped session", async () => {
@@ -252,7 +253,7 @@ describe("default factory queued-message probe", () => {
 			hooks: [],
 			noSkills: true,
 			noContextFiles: true,
-			runtime: { fanoutChild: false, depth: 1, waitTool: { enabled: false }, fast: false } as ChildSessionLaunch["runtime"],
+			runtime: { fanoutChild: false, depth: 1 } as ChildSessionLaunch["runtime"],
 		});
 		assert.equal(child.hasQueuedMessages?.(), false);
 		assert.equal(childSessionHasQueuedMessages(child), false);
@@ -291,7 +292,7 @@ describe("default factory queued-message probe", () => {
 			hooks: [],
 			noSkills: true,
 			noContextFiles: true,
-			runtime: { fanoutChild: false, depth: 1, waitTool: { enabled: false }, fast: false } as ChildSessionLaunch["runtime"],
+			runtime: { fanoutChild: false, depth: 1 } as ChildSessionLaunch["runtime"],
 		});
 		assert.equal(child.hasQueuedMessages?.(), true);
 		assert.equal(childSessionHasQueuedMessages(child), true);
@@ -327,7 +328,7 @@ describe("default factory virtual model selection", () => {
 			hooks: [],
 			noSkills: true,
 			noContextFiles: true,
-			runtime: { fanoutChild: false, depth: 1, waitTool: { enabled: false }, fast: false } as ChildSessionLaunch["runtime"],
+			runtime: { fanoutChild: false, depth: 1 } as ChildSessionLaunch["runtime"],
 		});
 		assert.equal(child.virtualModelId, undefined);
 		session.model = { provider: "router", id: "auto", api: "pi-virtual" };

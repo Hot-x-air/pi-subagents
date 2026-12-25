@@ -124,7 +124,7 @@ it("after a user abort, appends waking notices without a wake until the next run
 	assert.equal(wakes(), 1);
 });
 
-it("drops a user-abort hold when the session changes or a resume releases it", () => {
+it("drops a user-abort hold when the session changes", () => {
 	const manager = SessionManager.inMemory();
 	const { wake, wakes } = createHarness(manager);
 	wake.userAborted();
@@ -132,10 +132,6 @@ it("drops a user-abort hold when the session changes or a resume releases it", (
 	wake.bindSession({ isIdle: () => true, sessionManager: manager } as never);
 	wake.sendMessage(notice("new session"), { triggerTurn: true });
 	assert.equal(wakes(), 1);
-	wake.userAborted();
-	wake.releaseHold();
-	wake.sendMessage(notice("during the pending wake"), { triggerTurn: true });
-	assert.equal(wakes(), 1, "releasing the hold keeps the pending wake reservation");
 });
 
 it("shares one idle wake per session with other extensions, such as pi-intercom", () => {
@@ -199,7 +195,7 @@ it("wakes a real SDK parent with the notice itself and holds the wake until the 
 		session?.dispose();
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-		fs.rmSync(root, { recursive: true, force: true });
+		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	}
 });
 
@@ -262,7 +258,7 @@ for (const emptyResponse of [false, true]) it(`starts an idle parent's completio
 		session?.dispose();
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-		fs.rmSync(root, { recursive: true, force: true });
+		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	}
 });
 
@@ -344,7 +340,7 @@ for (const stopWith of ["abort", "compact"] as const) it(`${stopWith === "abort"
 		session?.dispose();
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-		fs.rmSync(root, { recursive: true, force: true });
+		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	}
 });
 
@@ -424,7 +420,7 @@ it("composes prior drafts, unresolved supervisor and empty completion safeguards
 		session?.dispose();
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-		fs.rmSync(root, { recursive: true, force: true });
+		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	}
 });
 
@@ -477,6 +473,6 @@ it("does no idle settle work without delegated work", { timeout: 30_000 }, async
 		session?.dispose();
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-		fs.rmSync(root, { recursive: true, force: true });
+		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	}
 });

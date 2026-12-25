@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { isUnexplainedProcessSignal } from "../runs/shared/process-signal.ts";
+import { formatParallelHandoffLines } from "../runs/shared/kept-branch-text.ts";
+import { toolCall } from "../shared/tool-call.ts";
 import {
 	type Details,
 	type IntercomEventBus,
@@ -224,11 +226,11 @@ function asyncResumeGuidance(input: {
 	if (input.source !== "async" || !input.asyncId) return undefined;
 	const resumable = input.children.filter((child) => typeof child.sessionPath === "string" && fs.existsSync(child.sessionPath));
 	if (input.children.length === 1 && resumable.length === 1) {
-		return `Revive: subagent({ action: "resume", id: "${input.asyncId}", message: "..." })`;
+		return `Revive: ${toolCall("subagent_resume", { id: input.asyncId, message: "..." })}`;
 	}
 	if (resumable.length > 0) {
 		const firstIndex = resumable[0]?.index ?? input.children.indexOf(resumable[0]!);
-		return `Revive child: subagent({ action: "resume", id: "${input.asyncId}", message: "...", options: { index: ${firstIndex} } })`;
+		return `Revive child: ${toolCall("subagent_resume", { id: input.asyncId, message: "...", index: firstIndex })}`;
 	}
 	return "Resume: unavailable; no child session file was persisted.";
 }
@@ -263,7 +265,7 @@ function formatSubagentResultIntercomMessage(input: {
 	}
 	if (input.asyncId) lines.push(`Async id: ${input.asyncId}`);
 	if (input.asyncDir) lines.push(`Async dir: ${input.asyncDir}`);
-	if (input.parallelHandoff) lines.push(`Parallel handoff: ${input.parallelHandoff.path}`);
+	if (input.parallelHandoff) lines.push(...formatParallelHandoffLines(input.parallelHandoff.path, input.parallelHandoff.keptBranches));
 	const resumeGuidance = asyncResumeGuidance(input);
 	if (resumeGuidance) lines.push(resumeGuidance);
 	if (input.children.some((child) => child.intercomTarget)) {
@@ -397,7 +399,7 @@ export function formatSubagentResultReceipt(input: {
 		`Children: ${formatStatusCounts(counts)}`,
 	];
 
-	if (input.payload.parallelHandoff) lines.push(`Parallel handoff: ${input.payload.parallelHandoff.path}`);
+	if (input.payload.parallelHandoff) lines.push(...formatParallelHandoffLines(input.payload.parallelHandoff.path, input.payload.parallelHandoff.keptBranches));
 
 	const artifacts = input.payload.children.filter((child) => typeof child.artifactPath === "string");
 	if (artifacts.length > 0) {

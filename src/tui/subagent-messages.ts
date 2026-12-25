@@ -8,7 +8,6 @@ import { safeTerminalText } from "../shared/display-text.ts";
 import { formatWatchdogWarningRenderText, stateLabels } from "../watchdog/render.ts";
 import { SUBAGENT_WATCHDOG_WARNING_TYPE, WATCHDOG_WARNING_IMPORTANCES, WATCHDOG_WARNING_SEVERITIES, type WatchdogWarning } from "../watchdog/types.ts";
 import { normalizeWatchdogWarningDetails } from "../watchdog/warning-format.ts";
-import { waitToolName } from "../shared/wait-tool-name.ts";
 
 interface SubagentMessage {
 	customType: string;
@@ -96,12 +95,7 @@ function supervisorRequestHeadline(details: unknown): Headline {
 }
 
 function controlNoticeHeadline(details: unknown): Headline {
-	if (!isRecord(details)) return ["subagent notice"];
-	const { event, runtimeNotice } = details;
-	if (isRecord(runtimeNotice) && typeof runtimeNotice.childCount === "number") {
-		const count = runtimeNotice.childCount;
-		return [`${count} background ${count === 1 ? "child still running" : "children still running"}`];
-	}
+	const event = isRecord(details) ? details.event : undefined;
 	if (!isRecord(event) || typeof event.agent !== "string" || typeof event.type !== "string") return ["subagent notice"];
 	if (event.type === "needs_attention") return [`${event.agent} `, { status: "needs attention" }];
 	return [`${event.agent} ${event.type.replaceAll("_", " ")}`];
@@ -154,8 +148,8 @@ function supervisorReminderHeadline(details: unknown, status: "unanswered" | "bl
 }
 
 function waitSubscriptionHeadline(details: unknown): Headline {
-	if (!isRecord(details) || typeof details.runId !== "string" || typeof details.outcome !== "string") return [`${waitToolName()} fired`];
-	return [`${waitToolName()}: run ${details.runId} `, { status: details.outcome }];
+	if (!isRecord(details) || typeof details.runId !== "string" || typeof details.outcome !== "string") return ["wait fired"];
+	return [`wait: run ${details.runId} `, { status: details.outcome }];
 }
 
 /** Workflow child notices saved before render details existed are read from their first line. */

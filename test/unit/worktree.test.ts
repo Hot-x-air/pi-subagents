@@ -23,6 +23,7 @@ import {
 	WorktreeSetupError,
 	type WorktreeSetup,
 } from "../../src/runs/shared/worktree.ts";
+import { formatParallelHandoffReference, writeParallelHandoffGroup } from "../../src/runs/shared/parallel-handoff.ts";
 
 const require = createRequire(import.meta.url);
 const fsCjs = require("node:fs") as typeof fs;
@@ -718,9 +719,16 @@ console.log(JSON.stringify({ action: "created", branch, path: repo, created_bran
 		const repoDir = createRepo("pi-worktree-dirty-");
 		try {
 			fs.writeFileSync(path.join(repoDir, "tracked.txt"), "dirty\n", "utf-8");
+			fs.writeFileSync(path.join(repoDir, "scratch.md"), "new\n", "utf-8");
 			await assert.rejects(
 				() => createWorktrees(repoDir, "dirty", 1, { baseRef: "unsafe..ref" }),
-				/worktree isolation requires a clean git working tree/i,
+				(error: Error) => {
+					assert.match(error.message, /worktree isolation requires a clean git working tree: .+ has 2 uncommitted change\(s\):/);
+					assert.ok(error.message.includes(path.basename(repoDir)), error.message);
+					assert.match(error.message, /^ {2} M tracked\.txt$/m);
+					assert.match(error.message, /^ {2}\?\? scratch\.md$/m);
+					return true;
+				},
 			);
 		} finally {
 			cleanupRepo(repoDir);
@@ -761,6 +769,36 @@ process.stdout.write(JSON.stringify({ syntheticPaths: [".base-commit"] }));
 		if (setup) cleanupWorktrees(setup, { kind: "setup-rollback" });
 		cleanupRepo(repoDir);
 	}
+	});
+
+	it("does not delete outside the worktree when a synthetic path's parent became a symlink", { skip: hookScriptSkip }, async () => {
+		const repoDir = createRepo("pi-worktree-synthetic-symlink-parent-");
+		const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-worktree-synthetic-outside-"));
+		const hookPath = createHookScript(repoDir, "nested-synthetic-hook.mjs", `
+import * as fs from "node:fs";
+const payload = JSON.parse(fs.readFileSync(0, "utf-8"));
+fs.mkdirSync(payload.worktreePath + "/cache/x", { recursive: true });
+process.stdout.write(JSON.stringify({ syntheticPaths: ["cache/x"] }));
+`);
+		let setup: WorktreeSetup | undefined;
+		try {
+			setup = await createWorktrees(repoDir, "synthetic-symlink-parent", 1, {
+				provider: "native",
+				setupHook: { hookPath: path.relative(repoDir, hookPath) },
+			});
+			const worktree = setup.worktrees[0]!;
+			const victim = path.join(outsideDir, "x", "precious.txt");
+			fs.mkdirSync(path.dirname(victim), { recursive: true });
+			fs.writeFileSync(victim, "keep\n", "utf-8");
+			fs.rmSync(path.join(worktree.path, "cache"), { recursive: true, force: true });
+			fs.symlinkSync(outsideDir, path.join(worktree.path, "cache"), "dir");
+			diffWorktrees(setup, ["worker"], path.join(repoDir, "artifacts", "synthetic-symlink-parent"));
+			assert.equal(fs.readFileSync(victim, "utf-8"), "keep\n");
+		} finally {
+			if (setup) cleanupWorktrees(setup, { kind: "setup-rollback" });
+			fs.rmSync(outsideDir, { recursive: true, force: true });
+			cleanupRepo(repoDir);
+		}
 	});
 
 	it("rejects unsafe and unresolved base refs before allocation", async () => {
@@ -1066,6 +1104,47 @@ process.stdout.write("corrupt external diff output\\n");
 		}
 	});
 
+	it("keeps a branch whose commits are on no other ref and reports it in the handoff", async () => {
+		const repoDir = createRepo("pi-worktree-kept-branch-");
+		let setup: WorktreeSetup | undefined;
+		try {
+			setup = await createWorktrees(repoDir, "kept-branch", 2);
+			const [only, landed] = setup.worktrees as [WorktreeSetup["worktrees"][number], WorktreeSetup["worktrees"][number]];
+			const commit = (worktreePath: string, name: string): string => {
+				fs.writeFileSync(path.join(worktreePath, name), `${name}\n`, "utf-8");
+				git(worktreePath, ["add", name]);
+				git(worktreePath, ["commit", "-m", name]);
+				return git(worktreePath, ["rev-parse", "HEAD"]);
+			};
+			const onlyTip = commit(only.path, "only.txt");
+			git(repoDir, ["branch", "landed-copy", commit(landed.path, "landed.txt")]);
+			const diffs = diffWorktrees(setup, ["worker", "worker"], path.join(repoDir, "artifacts", "patches"));
+			const handoff = {
+				manifestPath: path.join(repoDir, "artifacts", "handoff.json"), runId: "run-kept", mode: "parallel" as const, source: "foreground" as const,
+				cwd: repoDir, stepIndex: 0, flatStartIndex: 0, setup, diffs,
+				results: [{ agent: "worker", status: "completed" as const, summary: "done" }, { agent: "worker", status: "completed" as const, summary: "done" }],
+			};
+			writeParallelHandoffGroup(handoff);
+
+			const cleanup = cleanupWorktrees(setup, { kind: "preserve", capturedDiffs: diffs, handoffManifestPath: handoff.manifestPath });
+			setup = undefined;
+			assert.equal(cleanup.state, "complete");
+			assert.deepEqual(cleanup.tasks.map(({ worktreeRemoved, branchRemoved, keptBranchTip, preserved, errors }) => ({ worktreeRemoved, branchRemoved, keptBranchTip, preserved, errors })), [
+				{ worktreeRemoved: true, branchRemoved: false, keptBranchTip: onlyTip, preserved: undefined, errors: undefined },
+				{ worktreeRemoved: true, branchRemoved: true, keptBranchTip: undefined, preserved: undefined, errors: undefined },
+			]);
+			assert.equal(git(repoDir, ["rev-parse", `refs/heads/${only.branch}`]), onlyTip);
+			assert.equal(git(repoDir, ["branch", "--list", landed.branch]), "");
+
+			const reference = writeParallelHandoffGroup({ ...handoff, cleanup });
+			assert.equal(reference.cleanupState, "complete");
+			assert.ok(formatParallelHandoffReference(reference).includes(`Kept branch ${only.branch} at ${onlyTip.slice(0, 12)}: its commits are on no other branch.`));
+		} finally {
+			if (setup) cleanupWorktrees(setup, { kind: "setup-rollback" });
+			cleanupRepo(repoDir);
+		}
+	});
+
 	it("createWorktrees creates node_modules link when node_modules exists", async () => {
 		const repoDir = createRepo("pi-worktree-node-modules-");
 		const nodeModulesDir = path.join(repoDir, "node_modules");
@@ -1316,6 +1395,40 @@ process.stdout.write(JSON.stringify({ syntheticPaths: [] }));
 				() => createWorktrees(repoDir, "hook-bare", 1, { setupHook: { hookPath: "node" } }),
 				/worktree setup hook must be an absolute path or a repo-relative path/i,
 			);
+		} finally {
+			cleanupRepo(repoDir);
+		}
+	});
+
+	it("refuses a project settings hook that resolves outside the repository", { skip: hookScriptSkip }, async () => {
+		const repoDir = createRepo("pi-worktree-hook-project-escape-");
+		const outsideHook = createHookScript(repoDir, "outside-hook.mjs", "process.stdout.write(JSON.stringify({ syntheticPaths: [] }));");
+		fs.mkdirSync(path.join(repoDir, ".pi"));
+		fs.symlinkSync(outsideHook, path.join(repoDir, ".pi", "linked-hook.mjs"));
+		git(repoDir, ["add", "-A"]);
+		git(repoDir, ["commit", "-m", "link hook"]);
+		try {
+			for (const hookPath of [path.relative(repoDir, outsideHook), ".pi/linked-hook.mjs"]) {
+				await assert.rejects(
+					() => createWorktrees(repoDir, "hook-project-escape", 1, { setupHook: { hookPath, fromProjectSettings: true } }),
+					/worktree setup hook from project settings must stay inside the repository root/,
+				);
+			}
+		} finally {
+			fs.rmSync(path.dirname(outsideHook), { recursive: true, force: true });
+			cleanupRepo(repoDir);
+		}
+	});
+
+	it("refuses an absolute or home-relative hook from project settings", async () => {
+		const repoDir = createRepo("pi-worktree-hook-project-absolute-");
+		try {
+			for (const hookPath of [path.join(repoDir, "hook.mjs"), "~/hook.mjs"]) {
+				await assert.rejects(
+					() => createWorktrees(repoDir, "hook-project-absolute", 1, { setupHook: { hookPath, fromProjectSettings: true } }),
+					/worktree setup hook from project settings must be a repo-relative path/,
+				);
+			}
 		} finally {
 			cleanupRepo(repoDir);
 		}

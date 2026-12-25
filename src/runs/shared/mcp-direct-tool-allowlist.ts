@@ -16,7 +16,6 @@ export { formatUnresolvedMcpDirectToolSelectors } from "./mcp-direct-tool-grant.
 export type { ResolvedMcpDirectToolSelection } from "./mcp-direct-tool-grant.ts";
 
 const CACHE_VERSION = 1;
-const CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const GENERIC_GLOBAL_CONFIG_PATH = path.join(os.homedir(), ".config", "mcp", "mcp.json");
 const IMPORT_PATHS = {
 	cursor: [path.join(os.homedir(), ".cursor", "mcp.json")],
@@ -69,7 +68,7 @@ export interface McpRuntimeSnapshotHost {
 	getAllTools?(): readonly McpHostToolInfo[];
 	getCommands?(): readonly { name: string; sourceInfo: { path: string } }[];
 	/** Pi 0.99: servers extensions added with `pi.registerMcpServer()`. */
-	getMcpServers?(): readonly { name: string }[];
+	getMcpServers?(): readonly { name: string; extensionPath: string }[];
 }
 
 /** A `pi.getAllTools()` entry; `exposure` and `namespace` exist only from Pi 0.99. */
@@ -208,11 +207,12 @@ export function formatUnresolvedBuiltinMcpSelectors(agentName: string | undefine
 
 /**
  * Selected servers that only an extension registered, which a child without ambient extensions
- * never has. A server of the same name in an `mcp.json` the child reads takes precedence; like Pi,
- * the project file is read only when the project is trusted.
+ * never has unless the registering extension is one the child loads (`loadedByChild`). A server of
+ * the same name in an `mcp.json` the child reads takes precedence; like Pi, the project file is read
+ * only when the project is trusted.
  */
-export function extensionOnlyMcpServers(selections: readonly ResolvedMcpDirectToolSelection[], host: McpRuntimeSnapshotHost, cwd: string, projectTrusted: boolean): string[] {
-	const registered = new Set(host.getMcpServers?.().map(({ name }) => name));
+export function extensionOnlyMcpServers(selections: readonly ResolvedMcpDirectToolSelection[], host: McpRuntimeSnapshotHost, cwd: string, projectTrusted: boolean, loadedByChild: (extensionPath: string) => boolean): string[] {
+	const registered = new Set(host.getMcpServers?.().filter(({ extensionPath }) => !loadedByChild(extensionPath)).map(({ name }) => name));
 	const servers = [...new Set(selections.map(({ selector }) => selector.split("/")[0]!))].filter((server) => registered.has(server));
 	if (servers.length === 0) return [];
 	const files = [path.join(getAgentDir(), "mcp.json"), ...(projectTrusted ? [path.join(cwd, ".pi", "mcp.json")] : [])];
@@ -464,8 +464,9 @@ function validateSelectedServerDefinitions(config: McpConfig, selectors: string[
 
 function isServerCacheValid(entry: ServerCacheEntry | undefined, definition: ServerEntry): entry is ServerCacheEntry {
 	if (!entry || entry.configHash !== computeMcpServerHash(definition)) return false;
-	if (!entry.cachedAt || typeof entry.cachedAt !== "number") return false;
-	return Date.now() - entry.cachedAt <= CACHE_MAX_AGE_MS;
+	// No age limit, as in pi-mcp-adapter 5.0.0+. A server-declared TTL or private listing is left to the child's
+	// adapter, which lists that server live at startup rather than failing the launch.
+	return !!entry.cachedAt && typeof entry.cachedAt === "number";
 }
 
 export function computeMcpServerHash(definition: ServerEntry): string {
@@ -497,6 +498,7 @@ export function computeMcpServerHash(definition: ServerEntry): string {
 		includeTools: definition.includeTools,
 		excludeTools: definition.excludeTools,
 		protocolVersion: definition.protocolVersion,
+		...(definition.openUi === false ? { openUi: false } : {}),
 	};
 	return createHash("sha256").update(stableStringify(identity)).digest("hex");
 }

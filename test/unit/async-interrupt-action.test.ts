@@ -212,7 +212,7 @@ describe("async interrupt action", () => {
 			const result = await executorWithKill(state, () => true)
 				.execute("interrupt", { action: "interrupt" }, new AbortController().signal, undefined, ctx());
 			assert.equal(result.isError, true);
-			assert.equal(text(result), "action='interrupt' requires id.");
+			assert.equal(text(result), "subagent_stop with interrupt requires a run id.");
 			assert.equal(fs.existsSync(interruptRequestPath(asyncDir)), false);
 		} finally {
 			cleanup(runId, asyncDir);
@@ -422,6 +422,9 @@ describe("async interrupt action", () => {
 		const childRunId = `${workflowRunId}-child`;
 		const workflowDir = createRunningAsync(state, workflowRunId, { track: false, mode: "workflow" });
 		const childDir = createRunningAsync(state, childRunId, { track: false });
+		// A runner that stopped updating a day ago is not finishing, so its result settles the status even if its pid is reused.
+		const childStatusPath = path.join(childDir, "status.json");
+		writeJson(childStatusPath, { ...JSON.parse(fs.readFileSync(childStatusPath, "utf-8")), lastUpdate: Date.now() - 2 * 24 * 60 * 60 * 1000 });
 		const workflowStatus = JSON.parse(fs.readFileSync(path.join(workflowDir, "status.json"), "utf-8"));
 		workflowStatus.steps = [{ agent: "worker", status: "completed", workflowKey: "writer", runId: childRunId, async: true }];
 		writeJson(path.join(workflowDir, "status.json"), workflowStatus);
@@ -542,14 +545,14 @@ describe("async interrupt action", () => {
 			const result = await executor.execute("steer", { action: "steer", id: workflowRunId, mode: "follow_up", message: "Continue carefully." }, new AbortController().signal, undefined, ctx());
 			assert.equal(result.isError, true);
 			assert.match(text(result), /no live foreground child/);
-			assert.ok(text(result).includes(`id: "${childRunId}"`));
+			assert.ok(text(result).includes(`id:"${childRunId}"`));
 			assert.match(text(result), /recorded as running; direct steering rechecks/);
 			assert.deepEqual(consumeSteerRequests(asyncDir), []);
 			assert.deepEqual(consumeSteerRequests(childDir), []);
 			const view = inspectSubagentStatus({ id: workflowRunId }, { state, kill: () => true });
 			assert.ok(text(view).includes(`Child run: ${childRunId}`));
-			assert.ok(text(view).includes(`action: "steer", id: "${childRunId}"`));
-			assert.doesNotMatch(text(view), new RegExp(`action: "steer", id: "${workflowRunId}"`));
+			assert.ok(text(view).includes(`subagent_steer({id:"${childRunId}"`));
+			assert.doesNotMatch(text(view), new RegExp(`subagent_steer\\(\\{id:"${workflowRunId}"`));
 			const direct = await executor.execute("steer-child", { action: "steer", id: childRunId, mode: "follow_up", message: "Continue carefully." }, new AbortController().signal, undefined, ctx());
 			assert.equal(direct.isError, undefined);
 			assert.equal(direct.details.steering?.deliveryStatus, "queued");
@@ -579,10 +582,10 @@ describe("async interrupt action", () => {
 		try {
 			const read = () => text(inspectSubagentStatus({ id: workflowRunId }, { state, kill: () => true }));
 			const view = read();
-			const hints = view.split("\n").filter((line) => line.includes('action: "steer"'));
+			const hints = view.split("\n").filter((line) => line.includes("subagent_steer("));
 			assert.equal(hints.length, 2);
-			assert.ok(hints[0].includes('id: "async-one"'));
-			assert.ok(hints[1].includes('id: "async-two"'));
+			assert.ok(hints[0].includes('id:"async-one"'));
+			assert.ok(hints[1].includes('id:"async-two"'));
 			assert.match(view, /queued does not mean consumed/);
 			for (const sessionId of [null, "other-session"]) {
 				state.currentSessionId = sessionId;
@@ -1021,7 +1024,7 @@ describe("async interrupt action", () => {
 					{ ...pausedStatus.steps[1], processTerminal: { version: 1, state: "not-started", runId, childIndex: 1, runnerProcessInstanceId: "runner-stale" } },
 				],
 			});
-			const repaired = reconcileAsyncRun(asyncDir, { resultsDir: RESULTS_DIR, now: () => 400 }, () => {
+			const repaired = reconcileAsyncRun(asyncDir, { resultsDir: RESULTS_DIR, kill: () => { throw Object.assign(new Error("missing process"), { code: "ESRCH" }); }, now: () => 400 }, () => {
 				writeJson(sidecarPath, currentRoot);
 				writeJson(statusPath, currentStatus);
 			});

@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import {
+	formatParallelHandoffError,
 	formatParallelHandoffReference,
 	formatStoredParallelHandoffCleanup,
 	readParallelHandoffManifest,
@@ -312,9 +313,9 @@ describe("parallel handoff", () => {
 			assert.equal(recorded.manifest.supersession, undefined);
 			assert.equal(recorded.reference.cleanupEligibility?.state, "terminal-eligible");
 			assert.match(recorded.text, /Cleanup eligibility: terminal-eligible/);
-			assert.match(recorded.text, /action: "worktree\.cleanup"/);
+			assert.match(recorded.text, /subagent_worktree\(\{op:"cleanup"/);
 			assert.match(recorded.text, /handoffPath:/);
-			assert.match(recorded.text, /mode: "plan"/);
+			assert.match(recorded.text, /mode:"plan"/);
 			const recordedManifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8")) as ParallelHandoffManifest;
 			assert.equal(recordedManifest.merge?.prNumber, 1623);
 			assert.equal(recordedManifest.supersession, undefined);
@@ -433,7 +434,7 @@ describe("parallel handoff", () => {
 			const pending = formatStoredParallelHandoffCleanup(manifestPath);
 			assert.match(pending, /Cleanup eligibility: active/);
 			assert.match(pending, /child owner is still active/);
-			assert.match(pending, /mode: "plan"/);
+			assert.match(pending, /mode:"plan"/);
 			const merge = {
 				prNumber: 1623,
 				reviewedHead: "6666666666666666666666666666666666666666",
@@ -560,5 +561,11 @@ describe("parallel handoff", () => {
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
+	});
+	it("says where unapplied patches are and what a partial cleanup left behind", () => {
+		const reference = { version: 1 as const, path: "/run/handoff.json", groupCount: 1, childCount: 1 };
+		assert.equal(formatParallelHandoffReference({ ...reference, changedPatches: 1, cleanupState: "complete" }), "Worktree handoff: /run/handoff.json (1 children, 1 changed patches, cleanup complete); the work is in groups[].children[].patch, not applied to this checkout");
+		assert.equal(formatParallelHandoffReference({ ...reference, changedPatches: 0, cleanupState: "partial" }), "Worktree handoff: /run/handoff.json (1 children, 0 changed patches, cleanup partial); groups[].cleanup.tasks[] (reason, errors) says what stayed behind");
+		assert.equal(formatParallelHandoffError(new Error("EACCES")), "Worktree handoff unavailable: EACCES; check `git worktree list` for worktrees left behind");
 	});
 });

@@ -62,15 +62,15 @@ import { applyThinkingSuffix, deriveForkPromptCacheKey, supervisorChannelDir } f
 import { retainsChildCommand } from "../shared/child-commands.ts";
 import { deriveChildSessionName } from "../../shared/child-session-name.ts";
 import { assertAgentAllowedByCapabilityCeiling, intersectSubagentCapabilityCeilings, resolveCurrentSubagentCapabilityCeiling } from "../shared/capability-ceiling.ts";
-import { qualifyModelWithProvider, resolveEffectiveThinking } from "../../shared/model-info.ts";
+import { findModelInfo, qualifyModelWithProvider, resolveEffectiveThinking, THINKING_LEVELS } from "../../shared/model-info.ts";
 import { assertThinkingWithinCeiling, intersectThinkingCeilings } from "../../shared/thinking-ceiling.ts";
-import { formatStructuredOutputRejectionError, MISSING_STRUCTURED_ACCEPTANCE_REPORT_ERROR, MISSING_STRUCTURED_OUTPUT_CALL_ERROR, STRUCTURED_OUTPUT_FOLLOW_UP } from "../shared/structured-output.ts";
+import { formatStructuredOutputRejectionError, MISSING_STRUCTURED_ACCEPTANCE_REPORT_ERROR, MISSING_STRUCTURED_OUTPUT_CALL_ERROR, STRUCTURED_OUTPUT_FOLLOW_UP, validateStructuredOutputValue } from "../shared/structured-output.ts";
 import { formatMidToolExitError, isOrdinaryToolForMidToolExit } from "../shared/process-signal.ts";
 import { formatChildToolDiagnostic } from "../shared/tool-availability.ts";
 import { formatChildModelResolutionDiagnostic, formatInheritedProviderDiagnostic, isChildModelResolutionFailure } from "../shared/model-resolution-diagnostic.ts";
 import { planAbortRecovery } from "../shared/abort-recovery.ts";
-import { buildTimeoutRecoverySummary, collectTrackedMutationEvidence, snapshotTrackedMutations } from "../shared/mutation-evidence.ts";
-import { captureSingleOutputSnapshot, extractChildWrittenOutput, finalizeSingleOutput, formatSavedOutputReference, hasSingleOutputChangedSinceSnapshot, isSettlementFatalOutputError, resolveSingleOutput, validateFileOnlyOutputMode, type SingleOutputSnapshot } from "../shared/single-output.ts";
+import { buildTimeoutRecoverySummary, collectTrackedMutationEvidence, remoteMutationEvidence, remoteMutationSnapshot, snapshotTrackedMutations } from "../shared/mutation-evidence.ts";
+import { captureSingleOutputSnapshot, extractChildWrittenOutput, finalizeSingleOutput, formatSavedOutputReference, hasSingleOutputChangedSinceSnapshot, isSettlementFatalOutputError, missingWriteFailureMessage, resolveSingleOutput, validateFileOnlyOutputMode, type SingleOutputSnapshot } from "../shared/single-output.ts";
 import {
 	formatSubagentModelVerificationError,
 	isContextOverflow,
@@ -89,6 +89,7 @@ import {
 } from "../shared/long-running-guard.ts";
 import { acceptanceFailureMessage, buildSkippedAcceptanceLedger, captureStagedIndexBaseline, evaluateAcceptance, formatAcceptancePrompt, resolveEffectiveAcceptance, stripAcceptanceReport, validateAcceptanceInput, typedVerifyOutput } from "../shared/acceptance.ts";
 import { PROMPT_REDACTED } from "../../shared/utils.ts";
+import { unavailableToolStreak } from "../shared/unavailable-tool.ts";
 import { attachContractProjections, isAgentContract } from "../shared/agent-contract.ts";
 import { initialToolBudgetState, isToolBudgetBlockedMessage, toolBudgetState } from "../shared/tool-budget.ts";
 import { resolveWatchdogConfig } from "../../watchdog/settings.ts";
@@ -108,7 +109,7 @@ import { buildInProcessChildLaunch, createReportedChildSessionInput } from "../s
 import { childSessionFactory, childSessionHasQueuedMessages, projectChildSessionEventForJson, type ChildSession, type ChildSessionEvent } from "../shared/child-session.ts";
 import { reconcileAttemptUsage } from "../shared/usage-reconciliation.ts";
 import { clearProviderRetry, observeProviderDiagnostics, snapshotProviderDiagnostics } from "../../shared/provider-diagnostics.ts";
-import { isRexLocalMachine } from "../shared/rex-machine.ts";
+import { editsLocalDisk } from "../shared/rex-machine.ts";
 import { pauseForSupervisorWait, startPausableTimer, type PausableTimer } from "../shared/supervisor-wait-timer.ts";
 
 const artifactOutputByResult = new WeakMap<SingleResult, string>();
@@ -346,9 +347,8 @@ function isCompleteUsageCounter(value: unknown): value is number {
 }
 
 const STOPPED_BEFORE_COMPLETION_ERROR = "Subagent stopped before completion.";
-const AFTER_COMPACTION_SETTLEMENT = Symbol("afterCompactionSettlement");
-const REMAINING_TIMEOUT_MS = Symbol("remainingTimeoutMs");
-type AbortRecoverySingleResult = SingleResult & { [AFTER_COMPACTION_SETTLEMENT]?: true; [REMAINING_TIMEOUT_MS]?: number };
+// Kept off the result so the object returned in tool details stays plain JSON.
+const attemptRecoveryState = new WeakMap<SingleResult, { afterCompactionSettlement: boolean; remainingTimeoutMs?: number }>();
 
 
 async function runSingleAttempt(
@@ -370,11 +370,12 @@ async function runSingleAttempt(
 		outputSnapshot?: SingleOutputSnapshot;
 		originalTask?: string;
 		orcaProgressTab?: OrcaProgressTab;
-		launchWarnings: { emitted: boolean };
 		verifyModel: boolean;
 		providerDiagnostics?: SingleResult["providerDiagnostics"];
+		/** A retry that resumes the child's session from the failed attempt. */
+		retryOfOwnSession?: boolean;
 	},
-): Promise<AbortRecoverySingleResult> {
+): Promise<SingleResult> {
 	const effectiveThinking = options.thinkingOverride ?? agent.thinking;
 	const modelArg = applyThinkingSuffix(model, effectiveThinking, options.thinkingOverride !== undefined);
 	assertThinkingWithinCeiling({ model: modelArg, configThinking: effectiveThinking, ceiling: options.thinkingCeiling, agent: agent.name, runId: options.runId });
@@ -383,7 +384,7 @@ async function runSingleAttempt(
 	// Display name for the child session: applied inside the child through its
 	// runtime config and echoed back on the result payload so hosts can label
 	// this run without reading the child's session file.
-	const childSessionName = deriveChildSessionName({ agent: agent.name, task: shared.originalTask ?? task });
+	const childSessionName = deriveChildSessionName({ agent: agent.name, task: shared.originalTask ?? task, label: options.label });
 	const watchdogConfig = resolveWatchdogConfig(options.cwd ?? runtimeCwd);
 	const childWatchdog = watchdogConfig.ok
 		? resolveChildWatchdogConfig({
@@ -402,11 +403,13 @@ async function runSingleAttempt(
 		machine: options.machine,
 		remoteSkillNames: options.skills ?? agent.skills,
 		remoteReads: options.remoteReads,
+		acceptancePrompt: shared.acceptancePrompt,
 		extensionBindings: options.extensionBindings,
 		requiredExtensions: options.requiredExtensions,
 		sessionEnabled: shared.sessionEnabled,
 		sessionDir: options.sessionDir,
 		sessionFile: options.sessionFile,
+		...(shared.retryOfOwnSession ? { restoresOwnSession: true } : {}),
 		model: modelArg,
 		systemPromptMode: agent.systemPromptMode,
 		inheritProjectContext: agent.inheritProjectContext,
@@ -437,14 +440,13 @@ async function runSingleAttempt(
 		forkCacheKey: options.context === "fork" ? deriveForkPromptCacheKey(options.parentSessionId) : undefined,
 		structuredOutput: options.structuredOutput,
 		fast: options.fast ?? agent.fast,
+		modelInfo: findModelInfo(modelArg, options.availableModels, agent.modelProvider ?? options.preferredModelProvider),
 		toolBudget: options.toolBudget,
 		permissionRules,
 		permissionAuditPath,
 		childWatchdog,
 		// registerChildWatchdog returns before reading the sink when no watchdog exists.
 		watchdogStatus: childWatchdog ? (event) => onWatchdogStatus?.(event) : undefined,
-		waitToolEnabled: options.waitToolEnabled,
-		waitToolDefaultTimeoutMs: options.waitToolDefaultTimeoutMs,
 		capabilityCeiling: options.capabilityCeiling,
 		thinkingCeiling: options.thinkingCeiling,
 		maxSubagentDepth: options.maxSubagentDepth,
@@ -453,11 +455,7 @@ async function runSingleAttempt(
 		host: "parent",
 	});
 	if (!options.machine && options.parentProviderRegistry) launch.session.parentProviderRegistry = options.parentProviderRegistry;
-	const { toolPlan, capabilityAudit, warnings, launchResolvedExtensions, capture } = launch;
-	if (!shared.launchWarnings.emitted && warnings.length > 0) {
-		for (const warning of warnings) console.warn(`[pi-subagents] ${warning}`);
-		shared.launchWarnings.emitted = true;
-	}
+	const { toolPlan, capabilityAudit, launchResolvedExtensions, capture } = launch;
 
 	const effectiveSystemPrompt = shared.systemPrompt;
 	const fast = options.fast ?? agent.fast;
@@ -475,7 +473,7 @@ async function runSingleAttempt(
 		...(options.structuredOutput ? { structuredOutputSchema: options.structuredOutput.schema } : {}),
 		...(options.extensionBindings ? { extensionBindings: options.extensionBindings } : {}),
 	});
-	const result: AbortRecoverySingleResult = withRunContext({
+	const result: SingleResult = withRunContext({
 		index: options.index ?? 0,
 		agent: agent.name,
 		task: shared.originalTask ?? task,
@@ -521,6 +519,7 @@ async function runSingleAttempt(
 		index: options.index ?? 0,
 		agent: agent.name,
 		...(childSessionName ? { sessionName: childSessionName } : {}),
+		...(options.sessionFile ? { sessionFile: options.sessionFile } : {}),
 		status: "running",
 		task,
 		skills: shared.resolvedSkillNames,
@@ -561,8 +560,8 @@ async function runSingleAttempt(
 		return result;
 	}
 	// A machine 'local' child edits this disk, so its local Git evidence is authoritative, as for an unplaced run.
-	const mutationCwd = isRexLocalMachine(options.machine) ? options.machine.cwd : options.cwd ?? runtimeCwd;
-	const mutationSnapshot = options.machine && !isRexLocalMachine(options.machine) ? { source: "tracked-files" as const, trackedOnly: true as const, cwd: mutationCwd, dirtyFiles: [], fingerprints: {}, unavailable: "Local Git evidence is not authoritative for a pane-native remote run." } : snapshotTrackedMutations(mutationCwd);
+	const mutationCwd = editsLocalDisk(options.machine) ? options.machine.cwd : options.cwd ?? runtimeCwd;
+	const mutationSnapshot = options.machine && !editsLocalDisk(options.machine) ? remoteMutationSnapshot(mutationCwd) : snapshotTrackedMutations(mutationCwd);
 	let structuredOutputToolInvoked = false;
 	let structuredOutputMessageStartIndex: number | undefined;
 	let toolAvailabilityError: string | undefined;
@@ -607,6 +606,7 @@ async function runSingleAttempt(
 		let activityTimer: NodeJS.Timeout | undefined;
 		let timeoutTimer: PausableTimer | undefined;
 		let timeoutHardFinishTimer: NodeJS.Timeout | undefined;
+		const unavailableToolStop = unavailableToolStreak();
 		const clearTimeoutTimers = () => {
 			if (timeoutTimer) {
 				remainingTimeoutMs = timeoutTimer.remainingMs();
@@ -896,7 +896,7 @@ async function runSingleAttempt(
 		const mutatingFailures = createMutatingFailureState();
 		const mutatingFailureWindowMs = 5 * 60_000;
 		const currentToolDurationMs = (now: number) => progress.currentToolStartedAt ? Math.max(0, now - progress.currentToolStartedAt) : undefined;
-		const emitNeedsAttention = (now: number, input: { message?: string; reason?: ControlEvent["reason"]; recentFailureSummary?: string; currentTool?: string; toolCallId?: string; hasCommandController?: boolean; currentPath?: string; currentToolDurationMs?: number } = {}): boolean => {
+		const emitNeedsAttention = (now: number, input: { message?: string; reason?: ControlEvent["reason"]; recentFailureSummary?: string; currentTool?: string; toolCallId?: string; hasCommandController?: boolean; currentPath?: string; currentToolArgs?: string; currentToolDurationMs?: number } = {}): boolean => {
 			if (!controlConfig.enabled) return false;
 			const previous = progress.activityState;
 			progress.activityState = "needs_attention";
@@ -919,6 +919,7 @@ async function runSingleAttempt(
 				hasCommandController: input.hasCommandController,
 				currentToolDurationMs: input.currentToolDurationMs ?? currentToolDurationMs(now),
 				currentPath: input.currentPath ?? progress.currentPath,
+				currentToolArgs: input.currentToolArgs,
 				recentFailureSummary: input.recentFailureSummary,
 				taskPreview: task,
 			});
@@ -986,6 +987,7 @@ async function runSingleAttempt(
 					toolCallId,
 					hasCommandController,
 					currentPath: toolAttentionTarget.path,
+					currentToolArgs: toolAttentionTarget.args,
 					currentToolDurationMs: durationMs,
 				});
 			}
@@ -1149,6 +1151,7 @@ async function runSingleAttempt(
 
 			if (evt.type === "message_end" && evt.message) {
 				result.messages!.push(evt.message);
+				const unavailableToolError = unavailableToolStop(evt.message);
 				if (childWatchdog) {
 					const next = applyChildWatchdogMessage(childWatchdogState, evt.message);
 					if (next) updateChildWatchdogState(next);
@@ -1156,6 +1159,9 @@ async function runSingleAttempt(
 				if (evt.message.role === "assistant") {
 					result.usage.turns++;
 					progress.turnCount = result.usage.turns;
+					// Keep result.thinking as the launch setting for resume.
+					const { thinkingLevel } = evt.message;
+					progress.thinking = THINKING_LEVELS.find((level) => level === thinkingLevel) ?? resolvedThinking;
 					const toolCalls = Array.isArray(evt.message.content)
 						? evt.message.content.filter((part) => (part as { type?: string }).type === "toolCall")
 						: [];
@@ -1209,6 +1215,18 @@ async function runSingleAttempt(
 				// toolResult message after tool_execution_end; it emits no separate result event.
 				if (evt.message.role === "toolResult") {
 					const resultText = extractTextFromContent(evt.message.content);
+					if (unavailableToolError) {
+						result.error = unavailableToolError;
+						result.finalOutput = result.error;
+						abortChild();
+						if (!timeoutHardFinishTimer) {
+							timeoutHardFinishTimer = setTimeout(() => {
+								if (!sessionSettled && !lifecycleFinished) settle(undefined, true);
+							}, 3000);
+							timeoutHardFinishTimer.unref?.();
+						}
+						return;
+					}
 					const resultCallId = (evt.message as { toolCallId?: unknown }).toolCallId;
 					const keyedSnapshot = typeof resultCallId === "string" ? pendingToolResultsByCallId.get(resultCallId) : undefined;
 					if (keyedSnapshot) pendingToolResultsByCallId.delete(resultCallId as string);
@@ -1502,9 +1520,12 @@ async function runSingleAttempt(
 						abortChild();
 					},
 				});
+				if (startup.signal.aborted) {
+					settle(undefined);
+					return;
+				}
 				messageBaseline = created.messages.length;
-				// A runtime replacement can stop a child that detached while it was still being created.
-				if (!hostStopReason) await created.prompt(`Task: ${task}`);
+				await created.prompt(`Task: ${task}`);
 				// A structured child that finished normally without calling structured_output gets one more turn (#2997).
 				if (options.structuredOutput
 					&& !structuredOutputToolInvoked
@@ -1532,8 +1553,7 @@ async function runSingleAttempt(
 	result.exitCode = exitCode;
 	result.providerDiagnostics = clearProviderRetry(result.providerDiagnostics);
 	progress.providerDiagnostics = result.providerDiagnostics;
-	if (afterCompactionSettlement) result[AFTER_COMPACTION_SETTLEMENT] = true;
-	result[REMAINING_TIMEOUT_MS] = remainingTimeoutMs;
+	attemptRecoveryState.set(result, { afterCompactionSettlement, remainingTimeoutMs });
 	if (interruptedByControl) {
 		result.exitCode = 0;
 		result.interrupted = true;
@@ -1626,8 +1646,7 @@ async function runSingleAttempt(
 		tokens: progress.tokens,
 		durationMs: progress.durationMs,
 	};
-	const remoteGitChanged = result.nativeMachine?.initialGit && result.nativeMachine.finalGit ? result.nativeMachine.initialGit.head !== result.nativeMachine.finalGit.head || result.nativeMachine.initialGit.dirty !== result.nativeMachine.finalGit.dirty : undefined;
-	const mutationEvidence = result.nativeMachine && !isRexLocalMachine(options.machine) ? { source: "tracked-files" as const, trackedOnly: true as const, changedFiles: [], attemptedMutation: remoteGitChanged === true, ...(remoteGitChanged === undefined ? { unavailable: "Remote Git before/after evidence was incomplete." } : {}) } : await collectTrackedMutationEvidence(mutationSnapshot, mutationCwd);
+	const mutationEvidence = result.nativeMachine && !editsLocalDisk(options.machine) ? remoteMutationEvidence(result.nativeMachine) : await collectTrackedMutationEvidence(mutationSnapshot, mutationCwd);
 
 	const acceptanceOutput = getFinalOutput(result.messages ?? []);
 	const structuredText = result.structuredOutput === undefined ? undefined : JSON.stringify(result.structuredOutput, null, 2);
@@ -1733,7 +1752,7 @@ async function runSyncCompletionInner(
 ): Promise<SingleResult> {
 	const effectiveCwd = options.cwd ?? runtimeCwd;
 	// A placed child's cwd is a directory on its machine; only machine 'local' shares this disk.
-	const cwdError = options.machine && !isRexLocalMachine(options.machine) ? undefined : preflightLaunchCwd(options.requestedCwd ?? effectiveCwd, effectiveCwd);
+	const cwdError = options.machine && !editsLocalDisk(options.machine) ? undefined : preflightLaunchCwd(options.requestedCwd ?? effectiveCwd, effectiveCwd);
 	if (cwdError) {
 		return redactResultPrompt(withRunContext({
 			index: options.index ?? 0,
@@ -1749,7 +1768,7 @@ async function runSyncCompletionInner(
 		...options,
 		capabilityCeiling: intersectSubagentCapabilityCeilings(options.capabilityCeiling ?? resolveCurrentSubagentCapabilityCeiling(options.parentSessionId), options.childRuntime?.capabilityCeiling),
 	};
-	const childSessionName = deriveChildSessionName({ agent: agentName, task });
+	const childSessionName = deriveChildSessionName({ agent: agentName, task, label: options.label });
 	const agent = agents.find((a) => a.name === agentName);
 	if (!agent) {
 		const diagnosticContext = options.unknownAgentDiagnosticContext
@@ -1858,17 +1877,6 @@ async function runSyncCompletionInner(
 		agent.skillPath,
 		agent.filePath ? path.dirname(agent.filePath) : skillCwd,
 	);
-	if (skillNames.some((skill) => skill.trim() === "pi-subagents") && missingSkills.includes("pi-subagents")) {
-		return redactResultPrompt(withRunContext({
-			index: options.index ?? 0,
-			agent: agentName,
-			task,
-			exitCode: 1,
-			messages: [],
-			usage: emptyUsage(),
-			error: "Skills not found: pi-subagents",
-		}, options.context));
-	}
 	const systemPrompt = buildEffectiveSystemPrompt({ agent, resolvedSkills, cwd: skillCwd });
 
 	const { model: selectedModel, requestedModel } = resolveModelSelection(
@@ -1898,7 +1906,6 @@ async function runSyncCompletionInner(
 	}
 	const aggregateUsage = emptyUsage();
 	const attemptNotes: string[] = [];
-	const launchWarnings = { emitted: false };
 	let totalToolCount = 0;
 	let totalDurationMs = 0;
 
@@ -2001,9 +2008,9 @@ async function runSyncCompletionInner(
 			outputSnapshot,
 			originalTask: task,
 			orcaProgressTab,
-			launchWarnings,
 			verifyModel,
 			providerDiagnostics: lastResult?.providerDiagnostics,
+			retryOfOwnSession: attemptIndex > 0,
 		});
 		lastResult = attemptResult;
 		sumUsage(aggregateUsage, attemptResult.usage);
@@ -2024,12 +2031,12 @@ async function runSyncCompletionInner(
 			structuredOutputFailed: attemptResult.structuredOutputFailed,
 			acceptanceFailed: false,
 			currentTool: attemptResult.progress?.currentTool,
-			afterCompactionSettlement: attemptResult[AFTER_COMPACTION_SETTLEMENT],
+			afterCompactionSettlement: attemptRecoveryState.get(attemptResult)?.afterCompactionSettlement,
 		});
 		if (recovery.action === "resume") {
 			recoveryPrompt = recovery.prompt;
 			// The retry gets the budget the first attempt left, so that attempt's supervisor waits stay uncounted.
-			const remainingMs = attemptResult[REMAINING_TIMEOUT_MS];
+			const remainingMs = attemptRecoveryState.get(attemptResult)?.remainingTimeoutMs;
 			if (remainingMs !== undefined) attemptOptions.deadlineAt = Date.now() + remainingMs;
 			attemptNotes.push("[abort-recovery] compaction abort after useful progress; resuming the retained child session once on the same model.");
 			continue;
@@ -2125,6 +2132,7 @@ async function runSyncCompletionInner(
 				artifactsDir: options.artifactsDir,
 				runId: options.runId,
 				watchdog: result.watchdog,
+				validateValue: validateStructuredOutputValue,
 			});
 		}
 	} catch (error) {
@@ -2165,6 +2173,20 @@ async function runSyncCompletionInner(
 				const message = `Artifact output post-processing failed: ${error instanceof Error ? error.message : String(error)}`;
 				result.outputSaveError = result.outputSaveError ? `${result.outputSaveError}\n${message}` : message;
 			}
+		}
+		if (result.progress) {
+			result.progress.status = "failed";
+			result.progress.error = result.error;
+		}
+	}
+	const missingWrite = !result.interrupted && !result.timedOut && !result.stopped && result.exitCode === 0
+		? missingWriteFailureMessage(result.finalOutput)
+		: undefined;
+	if (missingWrite) {
+		result.exitCode = 1;
+		result.error = result.error ? `${result.error}\n${missingWrite}` : missingWrite;
+		if (result.finalOutput && !result.finalOutput.includes(missingWrite)) {
+			result.finalOutput = `${result.finalOutput}\n\n${missingWrite}`;
 		}
 		if (result.progress) {
 			result.progress.status = "failed";

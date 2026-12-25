@@ -130,7 +130,6 @@ describe("child tool plan declared tools", () => {
 		assert.deepEqual(plan.declaredBuiltinTools, ["read", "grep", "find", "ls", "bash"]);
 		assert.deepEqual(plan.effectiveToolAllowlist, ["read", "grep", "find", "ls", "bash"]);
 		assert.deepEqual(plan.requiredChildTools, ["read", "grep", "find", "ls", "bash"]);
-		assert.deepEqual(plan.warnings, []);
 	});
 
 	it("grants command observation only when explicitly declared", () => {
@@ -221,33 +220,46 @@ describe("child tool plan declared tools", () => {
 		}
 	});
 
-	it("keeps requested native coordination tools, but honors ceilings and exclusions", () => {
-		const tools = ["read", "subagent", "contact_supervisor", "subagent_supervisor"];
+	it("keeps requested native coordination tools, with subagent standing for the nine subagent tools, but honors ceilings and exclusions", (t) => {
+		const nine = ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"];
+		const tools = ["read", "subagent", "contact_supervisor", "grep"];
 		const plan = resolvePiLaunchToolPlan({ tools });
-		assert.deepEqual(plan.effectiveToolAllowlist, tools);
-		assert.deepEqual(plan.requiredChildTools, ["read", "subagent", "subagent_supervisor"]);
+		assert.deepEqual(plan.effectiveToolAllowlist, ["read", ...nine, "contact_supervisor", "grep"]);
+		assert.deepEqual(plan.requiredChildTools, ["read", ...nine, "grep"]);
 		assert.equal(plan.fanoutAuthorized, true);
 		for (const restriction of [
-			{ excludeTools: ["subagent_supervisor"] },
+			{ excludeTools: ["grep"] },
 			{ capabilityCeiling: { version: 1 as const, allowedTools: ["read", "subagent", "contact_supervisor"], denyExtensions: true, sources: ["test"] } },
 		]) {
 			const restricted = resolvePiLaunchToolPlan({ tools, ...restriction });
 			assert.equal(restricted.fanoutAuthorized, true);
-			assert.equal(restricted.effectiveToolAllowlist.includes("subagent_supervisor"), false);
+			assert.equal(restricted.effectiveToolAllowlist.includes("grep"), false);
+			assert.deepEqual(restricted.effectiveToolAllowlist.filter((tool) => tool.startsWith("subagent")), nine);
 		}
-		const leaf = resolvePiLaunchToolPlan({ tools: ["read", "contact_supervisor"] });
-		assert.equal(leaf.fanoutAuthorized, false);
-		assert.equal(leaf.effectiveToolAllowlist.includes("subagent_supervisor"), false);
-	});
+		const excluded = resolvePiLaunchToolPlan({ tools: ["read", "contact_supervisor"], allowNestedSubagents: true, excludeTools: ["subagent"] });
+		assert.equal(excluded.fanoutAuthorized, false);
+		assert.deepEqual(excluded.excludeTools, nine, "excluding subagent excludes every subagent tool, subagent_wait too");
+		assert.equal(resolvePiLaunchToolPlan({ tools: ["read", "contact_supervisor"] }).fanoutAuthorized, false);
+		const oneExcluded = resolvePiLaunchToolPlan({ tools: ["read", "subagent"], excludeTools: ["subagent_workflow"] });
+		assert.equal(oneExcluded.effectiveToolAllowlist.includes("subagent_workflow"), false, "excludeTools drops one typed tool that tools gets through subagent");
+		assert.deepEqual(oneExcluded.effectiveToolAllowlist.filter((tool) => tool.startsWith("subagent")), nine.filter((tool) => tool !== "subagent_workflow"));
+		assert.equal(oneExcluded.fanoutAuthorized, true);
+		const waitOnly = resolvePiLaunchToolPlan({ tools: ["read", "subagent"], capabilityCeiling: { allowedTools: ["read", "subagent_wait"], sources: ["test"] } });
+		assert.deepEqual(waitOnly.effectiveToolAllowlist.filter((tool) => tool.startsWith("subagent")), ["subagent_wait"], "a ceiling that allows one typed tool keeps it for a child whose tools list subagent");
+		assert.equal(waitOnly.fanoutAuthorized, false);
 
-	it("rejects an explicitly requested reply tool when fanout authorization is absent or removed", () => {
-		for (const input of [
-			{ tools: ["read", "subagent_supervisor"] },
-			{ tools: ["read", "subagent", "subagent_supervisor"], excludeTools: ["subagent"] },
-			{ tools: ["read", "subagent", "subagent_supervisor"], capabilityCeiling: { version: 1 as const, allowedTools: ["read", "subagent_supervisor"], sources: ["test"] } },
-		]) {
-			assert.throws(() => resolvePiLaunchToolPlan(input), /subagent_supervisor.*requires fanout authorization/);
-		}
+		const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "child-tool-plan-agent-"));
+		const priorAgentDir = process.env.PI_CODING_AGENT_DIR;
+		t.after(() => {
+			if (priorAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = priorAgentDir;
+			fs.rmSync(agentDir, { recursive: true, force: true });
+		});
+		fs.mkdirSync(path.join(agentDir, "extensions", "subagent"), { recursive: true });
+		fs.writeFileSync(path.join(agentDir, "extensions", "subagent", "config.json"), JSON.stringify({ disabledFeatures: ["workflow-scripts"] }));
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+		const noScripts = resolvePiLaunchToolPlan({ tools });
+		assert.deepEqual(noScripts.requiredChildTools, ["read", ...nine.filter((tool) => tool !== "subagent_workflow"), "grep"], "a child without workflow scripts registers no subagent_workflow");
+		assert.equal(noScripts.fanoutAuthorized, true);
 	});
 
 	it("respects a capability ceiling", () => {
@@ -261,6 +273,43 @@ describe("child tool plan declared tools", () => {
 });
 
 describe("production launch path keeps declared child tools", () => {
+	it("keeps adapter direct tools ambient when the child has no tool allowlist", () => {
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-ambient-mcp-"));
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = cwd;
+		try {
+			const base = {
+				host: "runner" as const,
+				cwd,
+				childAgentName: "worker",
+				childIndex: 0,
+				sessionEnabled: false,
+				inheritProjectContext: false,
+				inheritGlobalContext: false,
+				inheritSkills: false,
+			};
+			const directTool = "mcp__long_server__echo";
+			const ambient = buildInProcessChildLaunch(base);
+			assert.equal(Object.hasOwn(ambient.session.processEnv ?? {}, "MCP_DIRECT_TOOLS"), true);
+			assert.equal(ambient.session.processEnv?.MCP_DIRECT_TOOLS, undefined);
+			assert.equal(ambient.session.tools, undefined);
+
+			const restricted = buildInProcessChildLaunch({ ...base, excludeTools: [directTool] });
+			assert.equal(Object.hasOwn(restricted.session.processEnv ?? {}, "MCP_DIRECT_TOOLS"), true);
+			assert.equal(restricted.session.processEnv?.MCP_DIRECT_TOOLS, undefined);
+			assert.deepEqual(restricted.session.excludeTools, [directTool]);
+
+			const explicit = buildInProcessChildLaunch({ ...base, tools: ["read"] });
+			assert.equal(explicit.session.processEnv?.MCP_DIRECT_TOOLS, "__none__");
+			const ceiling = buildInProcessChildLaunch({ ...base, capabilityCeiling: { version: 1, allowedTools: ["read"], denyExtensions: false, sources: ["test"] } });
+			assert.equal(ceiling.session.processEnv?.MCP_DIRECT_TOOLS, "__none__");
+		} finally {
+			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+			fs.rmSync(cwd, { recursive: true, force: true });
+		}
+	});
+
 	it("buildInProcessChildLaunch requires every declared tool from the child registry", () => {
 		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-launch-builtins-"));
 		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -282,7 +331,6 @@ describe("production launch path keeps declared child tools", () => {
 				assert.deepEqual(launch.toolPlan.effectiveToolAllowlist, ["read", "grep", "bash"]);
 				assert.deepEqual(launch.toolPlan.requiredChildTools, ["read", "grep", "bash"]);
 				assert.deepEqual(launch.config.requiredTools, ["read", "grep", "bash"]);
-				assert.deepEqual(launch.warnings, []);
 			}
 		} finally {
 			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;

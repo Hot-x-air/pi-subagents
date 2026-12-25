@@ -3,21 +3,20 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
-import type { Message } from "@earendil-works/pi-ai";
 import { installRunnerHttpDispatcher } from "./runner-http-dispatcher.ts";
-import { writeAtomicJson } from "../../shared/atomic-json.ts";
+import { createAtomicJsonWriter, writeAtomicJson } from "../../shared/atomic-json.ts";
 import { extractReportedProgress } from "../../shared/reported-progress.ts";
 import { withResultRunLease, writeAsyncResultFile, writePendingAsyncResultFile } from "./result-files.ts";
 import { createFileCoalescer } from "../../shared/file-coalescer.ts";
 import { createCapacityResilientJsonWriter } from "../../shared/capacity-resilient-json.ts";
-import { isStorageCapacityError } from "../../shared/file-system-retry.ts";
+import { isRetryableFileSystemError, isStorageCapacityError } from "../../shared/file-system-retry.ts";
 import { updateActiveRunIndex } from "./active-run-index.ts";
 import { createChildTranscriptWriter, type ChildTranscriptWriter } from "../../shared/child-transcript.ts";
 import { closeSteerInbox, closeStopInbox, consumeInterruptRequest, consumeSteerRequests, consumeStopRequestPayloads, deliverInterruptRequest, deliverStopRequest, deliverTimeoutRequest, watchAsyncControlInbox, type SteerRequest, type StopRequest } from "./control-channel.ts";
 import { appendJsonl as appendRawJsonl, formatOutputArtifactContent, getArtifactPaths, writeArtifact, writeMetadata } from "../../shared/artifacts.ts";
 import { PI_CODING_AGENT_PACKAGE, resolveInstalledPiPackageRoot } from "../shared/pi-spawn.ts";
 import { preflightLaunchCwd } from "../shared/launch-cwd.ts";
-import { captureSingleOutputSnapshot, extractChildWrittenOutput, finalizeSingleOutput, formatSavedOutputReference, injectSingleOutputInstruction, isSettlementFatalOutputError, resolveSingleOutput, type SingleOutputSnapshot } from "../shared/single-output.ts";
+import { captureSingleOutputSnapshot, extractChildWrittenOutput, finalizeSingleOutput, formatSavedOutputReference, injectSingleOutputInstruction, isSettlementFatalOutputError, missingWriteFailureMessage, resolveSingleOutput, type SingleOutputSnapshot } from "../shared/single-output.ts";
 import { timedOutRunSummary } from "../shared/partial-output.ts";
 import { runSetupCommand } from "../shared/worktree-setup-command.ts";
 import {
@@ -58,6 +57,7 @@ import {
 	truncateOutput,
 } from "../../shared/types.ts";
 import {
+	CHECK_IN_INTERVAL_MS,
 	DEFAULT_CONTROL_CONFIG,
 	buildControlEvent,
 	deriveActivityState,
@@ -65,7 +65,6 @@ import {
 	formatControlIntercomMessage,
 	formatControlNoticeMessage,
 	shouldEmitOpenToolAttention,
-	shouldNotifyControlEvent,
 } from "../shared/subagent-control.ts";
 import {
 	type RunnerSubagentStep as SubagentStep,
@@ -85,27 +84,27 @@ import type { InheritedChildRuntime } from "../shared/child-launch.ts";
 import { buildRunnerChildLaunch } from "./runner-child-launch.ts";
 import { normalizeExtensionBindings } from "../shared/extension-bindings.ts";
 import type { ChildSessionFactory, DefaultChildSessionFactoryOptions } from "../shared/child-session.ts";
-import { runChildSession, type ChildEvent, type RunChildSessionInput, type RunChildSessionResult, type SteerDelivery, type StepSteerHandler } from "./run-child-session.ts";
+import { runChildSession, type ChildEvent, type RunChildSessionResult, type SteerDelivery, type StepSteerHandler } from "./run-child-session.ts";
 import { isBlockingSupervisorTool, pauseForSupervisorWait, startPausableTimer, type PausableTimer } from "../shared/supervisor-wait-timer.ts";
 import { loadRunnerChildSessionFactory } from "./runner-child-sessions.ts";
 import { SUBAGENT_CHILD_ENV, SUBAGENT_RUNNER_PID_ENV } from "../shared/child-runtime-config.ts";
 import { deriveChildSessionName } from "../../shared/child-session-name.ts";
 import { alignForkedSessionCwd } from "../../shared/fork-session-cwd.ts";
 import { outputEntryFromAsyncResult, resolveOutputReferences } from "../shared/chain-outputs.ts";
-import { clearStructuredOutputCaptures, createStructuredOutputFileCapture, createStructuredOutputRuntime, formatStructuredOutputRejectionError, MISSING_STRUCTURED_OUTPUT_CALL_ERROR, readStructuredOutput, readStructuredOutputAcceptanceReport } from "../shared/structured-output.ts";
+import { clearStructuredOutputCaptures, createStructuredOutputFileCapture, createStructuredOutputRuntime, formatStructuredOutputRejectionError, MISSING_STRUCTURED_OUTPUT_CALL_ERROR, readStructuredOutput, readStructuredOutputAcceptanceReport, validateStructuredOutputValue } from "../shared/structured-output.ts";
 import { formatMidToolExitError, isOrdinaryToolForMidToolExit, isUnexplainedProcessSignal } from "../shared/process-signal.ts";
 import { formatChildToolDiagnostic } from "../shared/tool-availability.ts";
-import { buildTimeoutRecoverySummary, collectTrackedMutationEvidence, snapshotTrackedMutations } from "../shared/mutation-evidence.ts";
-import { collectDynamicResults, DynamicFanoutError, materializeDynamicParallelStep, validateDynamicCollection } from "../shared/dynamic-fanout.ts";
+import { buildTimeoutRecoverySummary, collectTrackedMutationEvidence, remoteMutationEvidence, remoteMutationSnapshot, snapshotTrackedMutations } from "../shared/mutation-evidence.ts";
+import { collectDynamicResults, DynamicFanoutError, materializeDynamicParallelStep, type DynamicCollectedResult } from "../shared/dynamic-fanout.ts";
 import { claimRunFanoutBatch, getRunFanoutBudgetSnapshot } from "../shared/run-fanout-budget.ts";
 import { nestedSummaryFromAsyncStatus, projectNestedEvents, resolveNestedAsyncDir, writeNestedEvent } from "../shared/nested-events.ts";
-import { formatSubagentModelVerificationError, isContextOverflow } from "../shared/model-resolution.ts";
+import { isContextOverflow } from "../shared/model-resolution.ts";
 import { processTerminalPath, writeProcessTerminalCandidate, type ProcessTerminalCandidate } from "./process-terminal.ts";
 import { persistRunnerStartupFailure } from "./runner-startup-failure.ts";
 import { currentRecordedPid } from "./boot-id.ts";
 import type { RecordedPid } from "./stale-run-reconciler.ts";
 import { createSteeringStatus, recordSteeringRequest, steeringStatus, terminalSteeringNoticeState, unconsumedSteerReason, updateSteeringTarget } from "./steering.ts";
-import { PROMPT_REDACTED, SUBAGENT_STOPPED_MESSAGE, SUBAGENT_TIMED_OUT_MESSAGE, TRUNCATED_RESPONSE_ERROR, detectSubagentError, extractTextFromContent, extractToolArgsPreview, formatEmptyTerminalAssistantResponseError, getAgentDir, getFinalOutput, getTerminalAssistantStopReason, hasEmptyTerminalAssistantResponse, readStatus } from "../../shared/utils.ts";
+import { PROMPT_REDACTED, SUBAGENT_STOPPED_MESSAGE, SUBAGENT_TIMED_OUT_MESSAGE, TRUNCATED_RESPONSE_ERROR, detectSubagentError, extractTextFromContent, extractToolArgsPreview, formatEmptyTerminalAssistantResponseError, getAgentDir, getTerminalAssistantStopReason, hasEmptyTerminalAssistantResponse, readStatus } from "../../shared/utils.ts";
 import { planAbortRecovery } from "../shared/abort-recovery.ts";
 import {
 	createMutatingFailureState,
@@ -119,7 +118,8 @@ import {
 	summarizeRecentMutatingFailures,
 } from "../shared/long-running-guard.ts";
 import { parseSessionTokens } from "../../shared/session-tokens.ts";
-import type { TokenUsage } from "../../shared/types.ts";
+import type { JsonSchemaObject, TokenUsage } from "../../shared/types.ts";
+import type { SubagentWorktreeSetupSettings } from "../../agents/agents.ts";
 import {
 	cleanupWorktrees,
 	createWorktrees,
@@ -132,8 +132,9 @@ import {
 	formatWorktreeTaskCwdConflict,
 	WORKTREE_AGENT_CWD_PLACEHOLDER,
 	type WorktreeSetup,
+	worktreeSetupHookConfig,
 } from "../shared/worktree.ts";
-import { findModelInfo, qualifyModelWithProvider, resolveEffectiveThinking, splitKnownThinkingSuffix } from "../../shared/model-info.ts";
+import { findModelInfo, qualifyModelWithProvider, resolveEffectiveThinking, THINKING_LEVELS } from "../../shared/model-info.ts";
 import { assertThinkingWithinCeiling } from "../../shared/thinking-ceiling.ts";
 import { resolveLaunchBinding } from "../../shared/launch-contract.ts";
 import { writeInitialProgressFile } from "../../shared/settings.ts";
@@ -144,7 +145,7 @@ import { waitForImportedAsyncRoot } from "./chain-root-attachment.ts";
 import { appendRunnerStepsToStatus, consumeChainAppendRequests, countPendingChainAppendRequests, statusStepDescription } from "./chain-append.ts";
 import { asyncStatusChildIdentity } from "../shared/child-identity.ts";
 import { initialToolBudgetState, isToolBudgetBlockedMessage, toolBudgetState } from "../shared/tool-budget.ts";
-import { effectiveToolTimeoutMs, formatToolTimeoutMessage, toolTimeoutCallKey } from "../shared/tool-timeout.ts";
+import { toolTimeoutCallKey } from "../shared/tool-timeout.ts";
 import { usageBudgetExceededMessage, usageBudgetState } from "../shared/usage-budget.ts";
 import { formatParallelHandoffError, formatParallelHandoffReference, parallelHandoffPath, writeParallelHandoffGroup, writeWorktreeSetupHandoff } from "../shared/parallel-handoff.ts";
 import { resolveWatchdogConfig } from "../../watchdog/settings.ts";
@@ -155,12 +156,11 @@ import { resolveCodexExecLaunch } from "../shared/codex-exec-adapter.ts";
 import { resolveCursorAgentLaunch } from "../shared/cursor-agent-adapter.ts";
 import { resolveExternalCliRunnerStatus } from "../shared/external-cli-contract.ts";
 import { formatHerdrMachineHint, prepareHerdrMachineExternalCliRun } from "../shared/herdr-machine.ts";
-import { isRexLocalMachine } from "../shared/rex-machine.ts";
+import { editsLocalDisk } from "../shared/rex-machine.ts";
 import { HerdrExternalNeedsAttentionError, createHerdrExternalAdapter, prepareInternalHerdrExternalAdapter, type HerdrExternalAdapterId, type HerdrExternalResult } from "../shared/herdr-external-adapters.ts";
 import { runExternalJob } from "../shared/external-job-runner.ts";
 import { createOrcaProgressTab, type OrcaProgressTab } from "../shared/orca-progress-tabs.ts";
 import type { ResolvedSubagentCapabilityCeiling } from "../shared/capability-ceiling.ts";
-import { setWaitToolName } from "../../shared/wait-tool-name.ts";
 import {
 	acceptChildWatchdogEvent,
 	applyChildWatchdogMessage,
@@ -177,7 +177,7 @@ const INTERCOM_DETACH_RECEIPT = "Detached for intercom coordination before task 
 process.env[SUBAGENT_CHILD_ENV] = "1";
 process.env[SUBAGENT_RUNNER_PID_ENV] = String(process.pid);
 
-export interface SubagentRunConfig {
+export interface SubagentRunConfig extends SubagentWorktreeSetupSettings {
 	id: string;
 	toolCallId?: string;
 	steps: RunnerStep[];
@@ -202,8 +202,6 @@ export interface SubagentRunConfig {
 	inheritedChildRuntime?: InheritedChildRuntime;
 	/** The launching session's project trust; undefined keeps Pi's default for hosts without trust. */
 	projectTrusted?: boolean;
-	worktreeSetupHook?: string;
-	worktreeSetupHookTimeoutMs?: number;
 	worktreeBaseDir?: string;
 	baseRef?: string;
 	worktreeProvider?: import("../../shared/types.ts").WorktreeProvider;
@@ -229,8 +227,6 @@ export interface SubagentRunConfig {
 	revivalLeaseToken?: string;
 	/** Global cap on simultaneously-running subagent tasks within this run. */
 	globalConcurrencyLimit?: number;
-	/** The parent's config.waitTool.name, when not bg_wait; this process and its children use it. */
-	waitToolName?: string;
 	capabilityCeiling?: ResolvedSubagentCapabilityCeiling;
 	runFanoutBudget?: RunFanoutBudgetDescriptor;
 	launchContractDigest?: string;
@@ -301,6 +297,14 @@ interface StepResult {
 	runner?: ExternalCliRunnerStatus | ExternalJobRunnerStatus;
 	externalProcess?: ExternalProcessStatus;
 	externalJob?: ExternalJobStatus;
+}
+
+export function validateDynamicCollection(schema: JsonSchemaObject | undefined, value: DynamicCollectedResult[]): void {
+	if (!schema) return;
+	const validation = validateStructuredOutputValue(schema, value);
+	if (validation.status === "invalid") {
+		throw new DynamicFanoutError(`Collected output validation failed: ${validation.message}`);
+	}
 }
 
 function persistStepArtifacts(input: {
@@ -819,7 +823,6 @@ export async function runSingleStepInner(
 			extensions: step.extensions,
 			subagentOnlyExtensions: step.subagentOnlyExtensions,
 			fast: step.fast,
-			model: step.model,
 			mcpDirectTools: step.mcpDirectTools,
 			builtinMcpTools: step.builtinMcpTools,
 			cwd: step.cwd ?? ctx.cwd,
@@ -922,6 +925,7 @@ export async function runSingleStepInner(
 		}
 		if (step.machine) {
 			if (step.machine.provider !== "herdr") throw new Error("Rex supports native Pi children only.");
+			if (!("target" in step.machine)) throw new Error("Machine 'local' runs native Pi children only.");
 			const runner = resolveExternalCliRunnerStatus({ ...step.runner, machine: step.machine });
 			const outputSnapshot = captureSingleOutputSnapshot(step.outputPath);
 			const placedRunId = `${ctx.id}-${ctx.flatIndex}`;
@@ -1066,7 +1070,7 @@ export async function runSingleStepInner(
 
 	const effectiveCwd = step.cwd ?? ctx.cwd;
 	// A placed child's cwd is a directory on its machine; only machine 'local' shares this disk.
-	const cwdError = step.machine && !isRexLocalMachine(step.machine) ? undefined : preflightLaunchCwd(step.requestedCwd ?? effectiveCwd, effectiveCwd);
+	const cwdError = step.machine && !editsLocalDisk(step.machine) ? undefined : preflightLaunchCwd(step.requestedCwd ?? effectiveCwd, effectiveCwd);
 	if (cwdError) return { agent: step.agent, output: cwdError, error: cwdError, exitCode: 1, context: step.context };
 	if (step.context === "fork" && step.sessionFile && fs.existsSync(step.sessionFile)) {
 		alignForkedSessionCwd(step.sessionFile, effectiveCwd);
@@ -1085,11 +1089,10 @@ export async function runSingleStepInner(
 	let toolBudgetBlocked = false;
 	let actualLaunchContractDigest = step.launchContractDigest;
 	// A machine 'local' child edits this disk, so its local Git evidence is authoritative, as for an unplaced run.
-	const mutationSnapshot = step.machine && !isRexLocalMachine(step.machine) ? { source: "tracked-files" as const, trackedOnly: true as const, cwd: step.cwd ?? ctx.cwd, dirtyFiles: [], fingerprints: {}, unavailable: "Local Git evidence is not authoritative for a pane-native remote run." } : snapshotTrackedMutations(step.cwd ?? ctx.cwd);
+	const mutationSnapshot = step.machine && !editsLocalDisk(step.machine) ? remoteMutationSnapshot(step.cwd ?? ctx.cwd) : snapshotTrackedMutations(step.cwd ?? ctx.cwd);
 	let finalMutationEvidence = await collectTrackedMutationEvidence(mutationSnapshot, step.cwd ?? ctx.cwd);
 
 	let contextOverflow = false;
-	let launchWarningsEmitted = false;
 	const aggregateUsage = emptyUsage();
 	let launched = false;
 	let recoveryTask = task;
@@ -1126,27 +1129,21 @@ export async function runSingleStepInner(
 			})
 			: undefined;
 		let watchdogSink: ((event: ChildWatchdogStatusEvent) => void) | undefined;
-		let launch: ReturnType<typeof buildRunnerChildLaunch>;
-		try {
-			launch = buildRunnerChildLaunch(step, ctx, {
-				sessionEnabled,
-				sessionDir,
-				model: candidate,
-				sessionName: childSessionName,
-				structuredOutput: effectiveStructuredOutput,
-				childWatchdog,
-				watchdogStatus: (event) => watchdogSink?.(event),
-			});
-		} catch (error) { throw error; }
+		const launch = buildRunnerChildLaunch(step, ctx, {
+			sessionEnabled,
+			sessionDir,
+			model: candidate,
+			sessionName: childSessionName,
+			retryOfOwnSession: attemptIndex > 0,
+			structuredOutput: effectiveStructuredOutput,
+			childWatchdog,
+			watchdogStatus: (event) => watchdogSink?.(event),
+		});
 		if (effectiveStructuredOutput && launch.config.structuredOutput) {
 			// The runner reads the value back from the runtime's files after the run.
 			launch.config.structuredOutput.capture = createStructuredOutputFileCapture(effectiveStructuredOutput);
 		}
-		const { warnings, capabilityAudit: attemptCapabilityAudit } = launch;
-		if (!launchWarningsEmitted && warnings.length > 0) {
-			for (const warning of warnings) console.warn(`[pi-subagents] ${warning}`);
-			launchWarningsEmitted = true;
-		}
+		const { capabilityAudit: attemptCapabilityAudit } = launch;
 		if (step.definitionDigest) {
 			const toolPlan = resolvedTaskToolPlan ?? resolvePiLaunchToolPlan(omitUndefinedProperties({
 				tools: step.tools,
@@ -1155,7 +1152,6 @@ export async function runSingleStepInner(
 				extensions: step.extensions,
 				subagentOnlyExtensions: step.subagentOnlyExtensions,
 				fast: step.fast,
-				model: step.model,
 				mcpDirectTools: step.mcpDirectTools,
 				builtinMcpTools: step.builtinMcpTools,
 				cwd: step.cwd ?? ctx.cwd,
@@ -1241,7 +1237,9 @@ export async function runSingleStepInner(
 		// A parked run still owes output diagnostics when it actually finishes.
 		// Stopped/timedOut runs already have terminal failures, so terminal output diagnostics are deferred.
 		const terminalDiagnosticsEligible = !run.interrupted && !run.stopped && !run.timedOut;
-		const toolDiagnostic = run.exitCode === 0 && !run.error ? launch.capture.toolDiagnostic() : undefined;
+		const recordedToolDiagnostic = launch.capture.toolDiagnostic();
+		// An undeclared allowlisted tool aborts the child itself, so its diagnostic explains that abort's error.
+		const toolDiagnostic = (run.exitCode === 0 && !run.error) || recordedToolDiagnostic?.undeclared ? recordedToolDiagnostic : undefined;
 		const toolAvailabilityError = toolDiagnostic ? formatChildToolDiagnostic(toolDiagnostic) : undefined;
 		const runtimeAcknowledgedExtensions = launch.capture.runtimeAcknowledgedExtensions();
 		const midToolExitError = run.currentTool
@@ -1261,7 +1259,7 @@ export async function runSingleStepInner(
 			if (!run.structuredOutputToolInvoked && otherwiseSuccessful) {
 				structuredError = MISSING_STRUCTURED_OUTPUT_CALL_ERROR;
 			} else if (run.structuredOutputToolInvoked) {
-				const structured = await readStructuredOutput({
+				const structured = readStructuredOutput({
 					schema: effectiveStructuredOutput.schema,
 					schemaPath: effectiveStructuredOutput.schemaPath,
 					outputPath: effectiveStructuredOutput.outputPath,
@@ -1304,8 +1302,7 @@ export async function runSingleStepInner(
 		const truncatedResponseError = hiddenError && !hiddenError.hasError && !validatedStructuredOutput && getTerminalAssistantStopReason(run.messages) === "length"
 			? TRUNCATED_RESPONSE_ERROR
 			: undefined;
-		const remoteGitChanged = run.nativeMachine?.initialGit && run.nativeMachine.finalGit ? run.nativeMachine.initialGit.head !== run.nativeMachine.finalGit.head || run.nativeMachine.initialGit.dirty !== run.nativeMachine.finalGit.dirty : undefined;
-		const mutationEvidence = run.nativeMachine && !isRexLocalMachine(step.machine) ? { source: "tracked-files" as const, trackedOnly: true as const, changedFiles: [], attemptedMutation: remoteGitChanged === true, ...(remoteGitChanged === undefined ? { unavailable: "Remote Git before/after evidence was incomplete." } : {}) } : await collectTrackedMutationEvidence(mutationSnapshot, step.cwd ?? ctx.cwd);
+		const mutationEvidence = run.nativeMachine && !editsLocalDisk(step.machine) ? remoteMutationEvidence(run.nativeMachine) : await collectTrackedMutationEvidence(mutationSnapshot, step.cwd ?? ctx.cwd);
 		finalMutationEvidence = mutationEvidence;
 		const mutationAttemptObserved = run.observedMutationAttempt === true || mutationEvidence.attemptedMutation === true;
 		// Validated structured output is persistable file content even when the final text is only
@@ -1463,6 +1460,7 @@ export async function runSingleStepInner(
 			artifactsDir: ctx.artifactsDir,
 			runId: ctx.id,
 			watchdog: finalResult?.watchdog,
+			validateValue: validateStructuredOutputValue,
 		}))
 		: undefined;
 	const stoppedAfterAcceptance = finalResult?.stopped === true || ctx.stopSignal?.aborted === true;
@@ -1476,7 +1474,11 @@ export async function runSingleStepInner(
 		: undefined;
 	const acceptanceFailure = effectiveAcceptance ? acceptanceFailureMessage(effectiveAcceptance) : undefined;
 	const acceptanceCanFailRun = acceptanceFailure && effectiveAcceptance?.explicit && (finalResult?.exitCode ?? 1) === 0 && !finalResult?.interrupted && !timedOutAfterAcceptance && !stoppedAfterAcceptance && !isAgentContract(step.agentContract);
-	const effectiveFinalExitCode = timedOutAfterAcceptance || stoppedAfterAcceptance ? 1 : acceptanceCanFailRun ? 1 : finalResult?.exitCode ?? 1;
+	const missingWrite = !timedOutAfterAcceptance && !stoppedAfterAcceptance
+		? missingWriteFailureMessage(finalResult?.finalOutput) ?? missingWriteFailureMessage(outputForSummary)
+		: undefined;
+	const missingWriteFailsRun = Boolean(missingWrite) && (finalResult?.exitCode ?? 1) === 0;
+	const effectiveFinalExitCode = timedOutAfterAcceptance || stoppedAfterAcceptance ? 1 : acceptanceCanFailRun || missingWriteFailsRun ? 1 : finalResult?.exitCode ?? 1;
 	// A passing typed gate supplies the structured output for runs that have no
 	// outputSchema of their own; preflight rejects the combination.
 	const typedGate = typedVerifyOutput(effectiveAcceptance);
@@ -1491,8 +1493,11 @@ export async function runSingleStepInner(
 			: acceptanceCanFailRun
 					? (finalResult?.error ? `${finalResult.error}\n${acceptanceFailure}` : acceptanceFailure)
 					: finalResult?.error ?? (intercomDetachReceipt ? INTERCOM_DETACH_RECEIPT : undefined);
+	const baseFinalErrorWithWrite = missingWrite && !String(baseFinalError ?? "").includes(missingWrite)
+		? (baseFinalError ? `${baseFinalError}\n${missingWrite}` : missingWrite)
+		: baseFinalError;
 	const effectiveFinalError = formatChildFailureDiagnostic({
-		error: baseFinalError,
+		error: baseFinalErrorWithWrite,
 		afterCompactionSettlement: effectiveFinalExitCode !== 0 ? finalResult?.afterCompactionSettlement : undefined,
 		abortRecoveryDiagnostic: effectiveFinalExitCode !== 0 ? finalResult?.abortRecoveryDiagnostic : undefined,
 		requiredOutput: effectiveFinalExitCode !== 0 ? finalResult?.effects?.settlementDiagnostic?.requiredOutput : undefined,
@@ -1595,7 +1600,7 @@ type RunnerStatusStep = NonNullable<AsyncStatus["steps"]>[number] & {
 
 function externalRunnerStatus(runner: SubagentStep["runner"], machine: SubagentStep["machine"]): ExternalCliRunnerStatus | ExternalJobRunnerStatus | undefined {
 	if (runner?.type === "external-cli") {
-		return resolveExternalCliRunnerStatus(machine?.provider === "herdr" ? { ...runner, machine } : runner);
+		return resolveExternalCliRunnerStatus(machine?.provider === "herdr" && "target" in machine ? { ...runner, machine } : runner);
 	}
 	if (runner?.type === "external-job") {
 		return {
@@ -1880,13 +1885,15 @@ async function runSingleStepWithTimeout(
 	}
 }
 
+const STATUS_LOCK_DRAIN_WINDOW_MS = 60_000;
+const writeAtomicJsonWithoutLockWaits = createAtomicJsonWriter({ retryRenameErrors: false });
+
 export async function runSubagent(
 	config: SubagentRunConfig,
 	childSessions: ChildSessionFactory,
 ): Promise<void> {
 	const { id, steps, resultPath, cwd, placeholder, taskIndex, totalTasks, maxOutput, artifactsDir, artifactConfig } =
 		config;
-	if (config.waitToolName) setWaitToolName(config.waitToolName);
 	const globalSemaphore = new Semaphore(config.globalConcurrencyLimit ?? DEFAULT_GLOBAL_CONCURRENCY_LIMIT);
 	let previousOutput = "";
 	const outputs: ChainOutputMap = {};
@@ -1937,6 +1944,8 @@ export async function runSubagent(
 
 	const flatSteps = flattenSteps(steps);
 	const initialFlatStepCount = flatSteps.length;
+	const statusStepConfigsOf = (list: RunnerStep[]): SubagentStep[] => list.flatMap((step) => isParallelGroup(step) ? step.parallel : isDynamicRunnerGroup(step) ? [step.parallel] : [step]);
+	const statusStepConfigs = statusStepConfigsOf(steps);
 	const parallelGroups: Array<{ start: number; count: number; stepIndex: number }> = [];
 	const initialStatusSteps: RunnerStatusStep[] = [];
 	let flatStepCount = 0;
@@ -2115,8 +2124,17 @@ export async function runSubagent(
 	// The paused and final results replace each other under one run id; the lease keeps a consumer
 	// of the older one from retiring the newer one. A lease timeout fails the publication.
 	const publishRunResult = (filePath: string, write: () => void): void => withResultRunLease(path.dirname(filePath), id, write);
+	let deferStatusLocks = false;
+	let statusLockDrainDeadline: number | undefined;
 	const runPersistence = createCapacityResilientJsonWriter({
 		keepAlive: true,
+		shouldDefer: (error, filePath) => isStorageCapacityError(error) || (
+			deferStatusLocks && filePath === statusPath && isRetryableFileSystemError(error)
+			&& (statusLockDrainDeadline === undefined || performance.now() < statusLockDrainDeadline)
+		),
+		retryWrite: (filePath, payload) => filePath === statusPath
+			? writeAtomicJsonWithoutLockWaits(filePath, payload)
+			: writeAtomicJson(filePath, payload),
 		onSuccess: (filePath, payload) => {
 			if (filePath === statusPath) queueActiveRunIndex(payload as AsyncStatus);
 			if (filePath === resultPath && finalResultPublication) {
@@ -2136,6 +2154,7 @@ export async function runSubagent(
 		console.error(`Failed to prepare async run storage '${asyncDir}' while storage is full:`, error);
 	}
 	runPersistence.write(statusPath, { ...statusPayload });
+	deferStatusLocks = true;
 
 	let pendingParallelUsageCost: CostSummary = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
 	const currentUsageTotals = (): CostSummary => {
@@ -2562,7 +2581,7 @@ export async function runSubagent(
 		}
 		const appendedSteps = requests.flatMap((request) => request.steps);
 		steps.push(...appendedSteps);
-		flatSteps.push(...flattenSteps(appendedSteps));
+		statusStepConfigs.push(...statusStepConfigsOf(appendedSteps));
 		const now = Date.now();
 		const pendingAppends = countPendingChainAppendRequests(asyncDir);
 		const added = appendRunnerStepsToStatus({
@@ -2571,9 +2590,7 @@ export async function runSubagent(
 			now,
 			pendingAppends,
 		});
-		mutatingFailureStates.push(...Array.from({ length: added.addedFlatSteps }, () => createMutatingFailureState()));
-		pendingToolResults.push(...Array.from({ length: added.addedFlatSteps }, () => undefined));
-		pendingToolResultsByCallId.push(...Array.from({ length: added.addedFlatSteps }, () => new Map<string, PendingToolResult>()));
+		resizeStepState(mutatingFailureStates.length, 0, added.addedFlatSteps);
 		if (config.childIntercomTargets) {
 			config.childIntercomTargets = statusPayload.steps.map((statusStep, index) => resolveSubagentIntercomTarget(id, statusStep.agent, index));
 		}
@@ -2668,7 +2685,7 @@ export async function runSubagent(
 		return lastActivityAt;
 	};
 	const emittedControlEventKeys = new Set<string>();
-	const longRunningSteps = new Map<number, boolean>();
+	const activeLongRunningSteps = new Set<number>();
 	const mutatingFailureStates = initialStatusSteps.map(() => createMutatingFailureState());
 	type PendingToolResult = { tool: string; path?: string; mutates: boolean; startedAt?: number; progressText?: string };
 	const pendingToolResults: Array<PendingToolResult | undefined> = initialStatusSteps.map(() => undefined);
@@ -2679,6 +2696,15 @@ export async function runSubagent(
 	const activeToolCalls = initialStatusSteps.map(() => new Map<string, ActiveToolCall>());
 	const activeToolKeysByName = initialStatusSteps.map(() => new Map<string, string[]>());
 	const activeToolSequences = initialStatusSteps.map(() => 0);
+	const resizeStepState = (start: number, deleteCount: number, count: number): void => {
+		const fill = <T>(make: () => T): T[] => Array.from({ length: count }, make);
+		mutatingFailureStates.splice(start, deleteCount, ...fill(() => createMutatingFailureState()));
+		pendingToolResults.splice(start, deleteCount, ...fill((): PendingToolResult | undefined => undefined));
+		pendingToolResultsByCallId.splice(start, deleteCount, ...fill(() => new Map<string, PendingToolResult>()));
+		activeToolCalls.splice(start, deleteCount, ...fill(() => new Map<string, ActiveToolCall>()));
+		activeToolKeysByName.splice(start, deleteCount, ...fill(() => new Map<string, string[]>()));
+		activeToolSequences.splice(start, deleteCount, ...fill(() => 0));
+	};
 	const latestActiveToolCall = (flatIndex: number): ActiveToolCall | undefined => [...(activeToolCalls[flatIndex]?.values() ?? [])].sort((left, right) => right.startedAt - left.startedAt)[0];
 	const refreshStepCurrentTool = (flatIndex: number): void => {
 		const step = statusPayload.steps[flatIndex];
@@ -2742,6 +2768,10 @@ export async function runSubagent(
 		.filter((active) => !active.attentionEmitted && shouldEmitOpenToolAttention({ config: controlConfig, currentTool: active.tool, currentToolStartedAt: active.startedAt, now }))
 		.sort((left, right) => left.startedAt - right.startedAt)[0];
 	const supervisorAttentionSteps = new Map<number, ActivityState | undefined>();
+	// What raised a step's needs_attention, so the state clears once that condition no longer holds.
+	// Only the long-open tool notice is tracked: its condition is exact (every noticed call has closed).
+	// A step has an entry only while open-tool notices are its sole cause; any other cause deletes it.
+	const stepAttentionCauses = new Map<number, Set<string>>();
 	const mutatingFailureWindowMs = 5 * 60_000;
 	const appendControlEvent = (rawEvent: ReturnType<typeof buildControlEvent>) => {
 		if (!controlConfig.enabled) return;
@@ -2789,12 +2819,21 @@ export async function runSubagent(
 		currentActivityState = nextRunState;
 		setOptionalProperty(statusPayload, "activityState", nextRunState);
 	};
+	const attentionCauseCleared = (flatIndex: number): boolean => {
+		const toolKeys = stepAttentionCauses.get(flatIndex);
+		if (!toolKeys) return false;
+		const open = activeToolCalls[flatIndex];
+		return ![...toolKeys].some((key) => open?.has(key));
+	};
 	const maybeEmitOpenToolAttention = (flatIndex: number, now: number): boolean => {
 		const step = statusPayload.steps[flatIndex];
 		if (!step || step.status !== "running") return false;
 		const target = openToolAttentionTarget(flatIndex, now);
 		if (!target) return false;
 		target.attentionEmitted = true;
+		const toolKeys = stepAttentionCauses.get(flatIndex);
+		if (toolKeys) toolKeys.add(target.key);
+		else if (step.activityState !== "needs_attention") stepAttentionCauses.set(flatIndex, new Set([target.key]));
 		// Keep this attention when a concurrent supervisor request ends and restores its saved state.
 		if (supervisorAttentionSteps.has(flatIndex)) supervisorAttentionSteps.set(flatIndex, "needs_attention");
 		const previous = step.activityState;
@@ -2820,25 +2859,22 @@ export async function runSubagent(
 			hasCommandController: Boolean(toolCallId && retainsChildCommand(supervisorChannelDir(id, step.agent, flatIndex), toolCallId)),
 			currentToolDurationMs: toolDurationMs,
 			currentPath: target.path,
+			currentToolArgs: target.args,
 		})));
 		return true;
 	};
 	const maybeEmitActiveLongRunning = (flatIndex: number, now: number): boolean => {
-		if (!controlConfig.enabled) return false;
+		if (!controlConfig.enabled || activeLongRunningSteps.has(flatIndex)) return false;
 		const step = statusPayload.steps[flatIndex];
 		if (!step || step.status !== "running" || step.activityState === "needs_attention") return false;
-		const startedAt = step.startedAt ?? overallStartTime;
 		const reason = nextLongRunningTrigger(controlConfig, {
-			startedAt,
+			startedAt: step.startedAt ?? overallStartTime,
 			now,
 			turns: step.turnCount ?? 0,
 			tokens: step.tokens?.total ?? 0,
 		});
 		if (!reason) return false;
-		const elapsed = reason === "time_threshold";
-		const elapsedAlreadyReported = longRunningSteps.get(flatIndex);
-		if (elapsedAlreadyReported === true || (elapsedAlreadyReported === false && !elapsed)) return false;
-		longRunningSteps.set(flatIndex, elapsed);
+		activeLongRunningSteps.add(flatIndex);
 		const previous = step.activityState;
 		step.activityState = "active_long_running";
 		statusPayload.activityState = statusPayload.activityState === "needs_attention" ? "needs_attention" : "active_long_running";
@@ -2858,18 +2894,38 @@ export async function runSubagent(
 			currentTool: step.currentTool,
 			currentToolDurationMs: step.currentToolStartedAt ? Math.max(0, now - step.currentToolStartedAt) : undefined,
 			currentPath: step.currentPath,
-			elapsedMs: now - startedAt,
+			elapsedMs: now - (step.startedAt ?? overallStartTime),
 		}));
-		if (elapsed && shouldNotifyControlEvent(controlConfig, event) && controlConfig.notifyChannels.length > 0) {
-			step.runtimeNoticeEligible = true;
-		}
 		appendControlEvent(event);
-		return previous !== "active_long_running" || step.runtimeNoticeEligible === true;
+		return true;
 	};
 	const steeringMarkerPath = (requestId: string): string => path.join(asyncDir, "control", "steer-recovery", `${Buffer.from(requestId).toString("base64url")}.json`);
+	const checkInAfterMs = controlConfig.checkInAfterMs ?? CHECK_IN_INTERVAL_MS;
+	const checkInsSent = new Map<number, number>();
+	const maybeEmitCheckIn = (flatIndex: number, now: number): void => {
+		if (config.deadlineAt !== undefined || config.timeoutMs !== undefined || statusStepConfigs[flatIndex]?.timeoutMs !== undefined) return;
+		const step = statusPayload.steps[flatIndex];
+		if (!step || step.status !== "running") return;
+		const elapsedMs = Math.max(0, now - (step.startedAt ?? overallStartTime));
+		const due = Math.floor(elapsedMs / checkInAfterMs);
+		if (due <= (checkInsSent.get(flatIndex) ?? 0)) return;
+		checkInsSent.set(flatIndex, due);
+		appendControlEvent(buildControlEvent({
+			type: "active_long_running",
+			to: step.activityState ?? "active_long_running",
+			runId: id,
+			agent: step.agent,
+			index: flatIndex,
+			ts: now,
+			message: `${step.agent} has been running ${Math.round(elapsedMs / 60_000)} min`,
+			reason: "check_in",
+			elapsedMs,
+		}));
+	};
 	const markSteeringAttention = (index: number): void => {
 		const step = statusPayload.steps[index];
 		if (step) step.activityState = "needs_attention";
+		stepAttentionCauses.delete(index);
 		statusPayload.activityState = "needs_attention";
 	};
 	const emitSteeringEvent = (type: string, request: SteerRequest, index?: number, extra: Record<string, unknown> = {}): void => {
@@ -3015,6 +3071,7 @@ export async function runSubagent(
 		if (!step) return;
 		setOptionalProperty(step, "model", model);
 		setOptionalProperty(step, "launchModel", undefined);
+		setOptionalProperty(step, "launchThinking", undefined);
 		setOptionalProperty(step, "thinking", thinking);
 		setOptionalProperty(step, "contextLimit", contextLimit);
 		statusPayload.lastUpdate = now;
@@ -3049,7 +3106,7 @@ export async function runSubagent(
 		// Keep the model the child was observed running on; a host extension can switch it
 		// after launch, and singleResult.model only names the launch candidate.
 		setOptionalProperty(step, "model", step.model ?? singleResult.model);
-		setOptionalProperty(step, "thinking", resolveEffectiveThinking(singleResult.model, step.thinking));
+		if (step.launchThinking === undefined) setOptionalProperty(step, "thinking", resolveEffectiveThinking(singleResult.model, step.thinking));
 		setOptionalProperty(step, "requestedModel", singleResult.requestedModel);
 		setOptionalProperty(step, "contextOverflow", singleResult.contextOverflow);
 		setOptionalProperty(step, "totalCost", singleResult.totalCost);
@@ -3115,12 +3172,12 @@ export async function runSubagent(
 			}
 		}
 		if (event.type === "tool_execution_start" && event.toolName) {
-			const mutates = isMutatingTool(event.toolName, event.args, flatSteps[flatIndex]?.mutationTools);
+			const mutates = isMutatingTool(event.toolName, event.args, statusStepConfigs[flatIndex]?.mutationTools);
 			const currentPath = resolveCurrentPath(event.toolName, event.args);
 			const argsPreview = extractToolArgsPreview(event.args ?? {});
 			const blocksSupervisor = isBlockingSupervisorTool(event.toolName, event.args);
 			step.toolCount = (step.toolCount ?? 0) + 1;
-			const configuredToolBudget = flatSteps[flatIndex]?.toolBudget;
+			const configuredToolBudget = statusStepConfigs[flatIndex]?.toolBudget;
 			if (configuredToolBudget) {
 				step.toolBudget = toolBudgetState(configuredToolBudget, step.toolCount, step.toolBudget?.blockedTool);
 				statusPayload.toolBudget = step.toolBudget;
@@ -3133,6 +3190,8 @@ export async function runSubagent(
 			if (typeof startedCallId === "string" && startedCallId) pendingToolResultsByCallId[flatIndex]!.set(startedCallId, pending);
 			statusPayload.toolCount = (statusPayload.toolCount ?? 0) + 1;
 			syncTopLevelCurrentTool();
+			// Waiting for a reply keeps attention after the long-open tool closes.
+			if (controlConfig.enabled && blocksSupervisor) stepAttentionCauses.delete(flatIndex);
 			if (controlConfig.enabled && blocksSupervisor && step.activityState !== "needs_attention") {
 				const previous = step.activityState;
 				step.activityState = "needs_attention";
@@ -3189,7 +3248,7 @@ export async function runSubagent(
 				step.progressUpdatedAt = now;
 			}
 			const blockedTool = (typeof resultToolName === "string" && resultToolName.length > 0 ? resultToolName : undefined) ?? toolSnapshot?.tool;
-			const configuredToolBudget = flatSteps[flatIndex]?.toolBudget;
+			const configuredToolBudget = statusStepConfigs[flatIndex]?.toolBudget;
 			const budgetBlocked = configuredToolBudget !== undefined && isToolBudgetBlockedMessage(configuredToolBudget, resultText, blockedTool);
 			if (budgetBlocked) {
 				step.toolBudget = toolBudgetState(configuredToolBudget, step.toolCount ?? 0, blockedTool);
@@ -3207,7 +3266,10 @@ export async function runSubagent(
 					error: resultText.split("\n").find((line) => line.trim())?.trim().slice(0, 180) ?? "mutating tool failed",
 					ts: now,
 				}), mutatingFailureWindowMs);
-				if (controlConfig.enabled && shouldEscalateMutatingFailures(state, controlConfig.failedToolAttemptsBeforeAttention) && step.activityState !== "needs_attention") {
+				const escalate = controlConfig.enabled && shouldEscalateMutatingFailures(state, controlConfig.failedToolAttemptsBeforeAttention);
+				// Repeated failures keep attention after the long-open tool closes.
+				if (escalate) stepAttentionCauses.delete(flatIndex);
+				if (escalate && step.activityState !== "needs_attention") {
 					const previous = step.activityState;
 					step.activityState = "needs_attention";
 					statusPayload.activityState = "needs_attention";
@@ -3241,13 +3303,20 @@ export async function runSubagent(
 			// model each assistant message actually ran on. Mirrors the foreground
 			// path's `progress.model = observedModel`.
 			if (event.message.model) {
-				const observedModel = qualifyModelWithProvider(event.message.model, event.message.provider, flatSteps[flatIndex]?.modelVerificationRegistry) ?? event.message.model;
+				const observedModel = qualifyModelWithProvider(event.message.model, event.message.provider, statusStepConfigs[flatIndex]?.modelVerificationRegistry) ?? event.message.model;
 				if (observedModel !== step.model) {
 					step.launchModel ??= step.model;
 					step.model = observedModel;
 				}
 			}
-			const { provider, model } = event.message;
+			const { provider, model, thinkingLevel } = event.message;
+			const thinking = THINKING_LEVELS.find((level) => level === thinkingLevel);
+			if (thinking && thinking !== step.thinking) {
+				if (step.launchThinking === undefined) step.launchThinking = step.thinking ?? null;
+				step.thinking = thinking;
+			} else if (!thinking && step.launchThinking !== undefined) {
+				setOptionalProperty(step, "thinking", step.launchThinking ?? undefined);
+			}
 			if (typeof provider === "string" && provider && typeof model === "string" && model) step.resolvedModel = { provider, model };
 			const usage = event.message.usage;
 			if (config.usageBudget) {
@@ -3272,9 +3341,9 @@ export async function runSubagent(
 		step.lastActivityAt = now;
 		statusPayload.lastActivityAt = now;
 		statusPayload.lastUpdate = now;
-		const longRunningChanged = maybeEmitActiveLongRunning(flatIndex, now);
+		maybeEmitActiveLongRunning(flatIndex, now);
 		// A sibling may keep aggregate attention unchanged; publish this step's transition.
-		writeStatusPayload(longRunningChanged || step.activityState !== previousActivityState);
+		writeStatusPayload(step.activityState !== previousActivityState);
 	};
 	const updateRunnerActivityState = (now: number, skipExternalProbeIndex?: number): boolean => {
 		if (!controlConfig.enabled) return false;
@@ -3283,6 +3352,7 @@ export async function runSubagent(
 		for (let index = 0; index < statusPayload.steps.length; index++) {
 			const step = statusPayload.steps[index]!;
 			if (step.status !== "running") continue;
+			maybeEmitCheckIn(index, now);
 			const lastActivityAt = stepOutputActivityAt(index);
 			runLastActivityAt = Math.max(runLastActivityAt, lastActivityAt);
 			if (step.lastActivityAt !== lastActivityAt) {
@@ -3293,9 +3363,10 @@ export async function runSubagent(
 				config: controlConfig,
 				startedAt: step.startedAt ?? overallStartTime,
 				lastActivityAt,
-				turnCount: flatSteps[index]?.runner?.type === "external-cli" ? 1 : step.turnCount,
+				turnCount: statusStepConfigs[index]?.runner?.type === "external-cli" ? 1 : step.turnCount,
 				currentTool: step.currentTool,
-				thinking: step.thinking,
+				// Attention scales by the launch level, as in foreground runs; `thinking` follows each reply.
+				thinking: step.launchThinking !== undefined ? step.launchThinking ?? undefined : step.thinking,
 				now,
 			}));
 			if (idleState === "needs_attention") {
@@ -3325,6 +3396,7 @@ export async function runSubagent(
 				const previous = step.activityState;
 				step.activityState = "needs_attention";
 				if (previous !== "needs_attention") {
+					stepAttentionCauses.delete(index);
 					appendControlEvent(buildControlEvent(omitUndefinedProperties({
 						from: previous,
 						to: "needs_attention",
@@ -3336,6 +3408,12 @@ export async function runSubagent(
 					})));
 					changed = true;
 				}
+			} else if (step.activityState === "needs_attention" && !supervisorAttentionSteps.has(index) && attentionCauseCleared(index)) {
+				// A step already noticed as long-running gets that state back; its notice is not sent again.
+				if (activeLongRunningSteps.has(index)) step.activityState = "active_long_running";
+				else delete step.activityState;
+				stepAttentionCauses.delete(index);
+				changed = true;
 			} else if (maybeEmitOpenToolAttention(index, now)) {
 				changed = true;
 			} else if (maybeEmitActiveLongRunning(index, now)) {
@@ -3607,7 +3685,7 @@ export async function runSubagent(
 					const configThinking = thinkingOverride ? thinkingOverride : step.parallel.thinking;
 					assertThinkingWithinCeiling({ model, configThinking, ceiling: step.parallel.thinkingCeiling, agent: step.parallel.agent, runId: id });
 				}
-				if (materialized.collectedOnEmpty) await validateDynamicCollection(step.collect.outputSchema, materialized.collectedOnEmpty);
+				if (materialized.collectedOnEmpty) validateDynamicCollection(step.collect.outputSchema, materialized.collectedOnEmpty);
 				if (!config.runFanoutBudget) throw new Error("Async runner is missing its run fan-out budget identity.");
 				const runFanoutBudget = claimRunFanoutBatch(config.runFanoutBudget, materialized.parallel.map((_, itemIndex) => `chain[${stepIndex}].expand[${itemIndex}]`));
 				statusPayload.runFanoutBudget = runFanoutBudget;
@@ -3674,6 +3752,7 @@ export async function runSubagent(
 						signal: combinedAbortSignal([timeoutAbortController.signal, stopAbortController.signal]),
 						abortMessage: stopAbortController.signal.aborted ? stopMessage : timeoutMessage ?? SUBAGENT_TIMED_OUT_MESSAGE,
 						reportOptional: isAgentContract(step.agentContract),
+						validateValue: validateStructuredOutputValue,
 					}))
 					: undefined;
 				const groupStopped = stopped || stopAbortController.signal.aborted;
@@ -3770,12 +3849,11 @@ export async function runSubagent(
 				});
 			});
 			statusPayload.steps.splice(groupStartFlatIndex, 1, ...dynamicStatusSteps);
+			statusStepConfigs.splice(groupStartFlatIndex, 1, ...dynamicSteps);
 			if (config.childIntercomTargets) {
 				config.childIntercomTargets = statusPayload.steps.map((statusStep, index) => resolveSubagentIntercomTarget(id, statusStep.agent, index));
 			}
-			mutatingFailureStates.splice(groupStartFlatIndex, 1, ...dynamicStatusSteps.map(() => createMutatingFailureState()));
-			pendingToolResults.splice(groupStartFlatIndex, 1, ...dynamicStatusSteps.map(() => undefined));
-			pendingToolResultsByCallId.splice(groupStartFlatIndex, 1, ...dynamicStatusSteps.map(() => new Map<string, PendingToolResult>()));
+			resizeStepState(groupStartFlatIndex, 1, dynamicStatusSteps.length);
 			const materializedDelta = dynamicStatusSteps.length - 1;
 			for (const group of statusPayload.parallelGroups) {
 				if (group.stepIndex === stepIndex) {
@@ -3986,7 +4064,7 @@ export async function runSubagent(
 			}
 			if (failures.length === 0 && acceptanceFailures.length === 0) {
 				try {
-					await validateDynamicCollection(step.collect.outputSchema, collection);
+					validateDynamicCollection(step.collect.outputSchema, collection);
 					outputs[step.collect.as] = {
 						text: JSON.stringify(collection),
 						structured: collection,
@@ -4006,6 +4084,7 @@ export async function runSubagent(
 							signal: combinedAbortSignal([timeoutAbortController.signal, stopAbortController.signal]),
 							abortMessage: stopAbortController.signal.aborted ? stopMessage : timeoutMessage ?? SUBAGENT_TIMED_OUT_MESSAGE,
 							reportOptional: isAgentContract(step.agentContract),
+							validateValue: validateStructuredOutputValue,
 						}))
 						: undefined;
 					const groupStopped = stopped || stopAbortController.signal.aborted;
@@ -4099,9 +4178,7 @@ export async function runSubagent(
 						provider: config.worktreeProvider,
 						baseRef: config.baseRef,
 						branchPrefix: config.worktreeBranchPrefix,
-						setupHook: config.worktreeSetupHook
-							? omitUndefinedProperties({ hookPath: config.worktreeSetupHook, timeoutMs: config.worktreeSetupHookTimeoutMs })
-							: undefined,
+						setupHook: worktreeSetupHookConfig(config),
 						baseDir: config.worktreeBaseDir,
 						onProgress: (progress) => {
 							publishSetupUnknown(progress);
@@ -4501,9 +4578,7 @@ export async function runSubagent(
 						provider: config.worktreeProvider,
 						baseRef: config.baseRef,
 						branchPrefix: config.worktreeBranchPrefix,
-						setupHook: config.worktreeSetupHook
-							? omitUndefinedProperties({ hookPath: config.worktreeSetupHook, timeoutMs: config.worktreeSetupHookTimeoutMs })
-							: undefined,
+						setupHook: worktreeSetupHookConfig(config),
 						baseDir: config.worktreeBaseDir,
 						onProgress: (progress) => {
 							publishSetupUnknown(progress);
@@ -5131,6 +5206,8 @@ export async function runSubagent(
 	}));
 	// Preserve normal-success disposal ordering, then drain remaining persistence retries.
 	await disposeChildSessions();
+	// Keep retrying locks while work is live, but don't hold a finished runner open indefinitely.
+	statusLockDrainDeadline = performance.now() + STATUS_LOCK_DRAIN_WINDOW_MS;
 	while (runPersistence.pendingCount() + indexPersistence.pendingCount() > 0) {
 		await new Promise((resolve) => setTimeout(resolve, 200));
 	}
