@@ -211,6 +211,17 @@ describe("applyIntercomBridgeToAgent", () => {
 		assert.doesNotMatch(updated.systemPrompt ?? "", /Generic intercom/);
 	});
 
+	it("leaves an external job's provider prompt and tools unchanged", () => {
+		const agent = makeAgent({
+			runner: { type: "external-job", provider: "ticket-run" },
+			systemPrompt: "Write progress to the ticket log and report blockers in the handoff.",
+			tools: ["read", "write"],
+		});
+		const updated = applyIntercomBridgeToAgent(agent, activeBridge);
+		assert.equal(updated.systemPrompt, agent.systemPrompt);
+		assert.deepEqual(updated.tools, agent.tools);
+	});
+
 	it("is idempotent", () => {
 		const first = applyIntercomBridgeToAgent(makeAgent({ tools: ["read"] }), activeBridge);
 		const second = applyIntercomBridgeToAgent(first, activeBridge);

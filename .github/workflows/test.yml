@@ -16,6 +16,7 @@ concurrency:
 permissions:
   contents: read
 
+# This fork runs no macOS jobs: GitHub often assigns them no runner, which cancels the job and blocks the merge.
 jobs:
   test:
     name: test (${{ matrix.label }})
@@ -74,7 +75,7 @@ jobs:
           if-no-files-found: ignore
 
   calendar-timezones:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
@@ -86,7 +87,7 @@ jobs:
         run: node --experimental-strip-types --import ./test/support/isolated-temp-root.mjs --test test/unit/calendar-schedule.test.ts test/unit/scheduled-runs.test.ts
 
   worktree-cleanup-recovery:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
@@ -98,7 +99,7 @@ jobs:
         run: node --experimental-strip-types --import ./test/support/isolated-temp-root.mjs --test test/unit/worktree-cleanup-plan.test.ts test/unit/worktree-lock.test.ts test/unit/parallel-handoff.test.ts
 
   schedule-claim-contention:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
@@ -112,7 +113,7 @@ jobs:
   native-nested-wait:
     strategy:
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
       fail-fast: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10

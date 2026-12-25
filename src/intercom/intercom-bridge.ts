@@ -211,7 +211,8 @@ export function resolveIntercomBridge(input: ResolveIntercomBridgeInput): Interc
  * agent file rather than this runtime overlay.
  */
 export function applyIntercomBridgeToAgent(agent: AgentConfig, bridge: IntercomBridgeState): AgentConfig {
-	if (!bridge.active || !bridge.orchestratorTarget) return agent;
+	// External jobs run in a provider-managed session, not a native Pi child.
+	if (!bridge.active || !bridge.orchestratorTarget || agent.runner?.type === "external-job") return agent;
 
 	const bridgeTools = ["contact_supervisor"];
 	const tools = agent.tools && agent.tools.length > 0
