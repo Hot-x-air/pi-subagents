@@ -895,6 +895,8 @@ export interface SteeringRecoveryDescriptor {
 	lane?: WorkflowLaneMetadata;
 	absoluteDeadlineAt?: number;
 	initialToolBudget?: ResolvedToolBudget;
+	/** The launch call's own toolTimeoutMs; agent and config limits are resolved again on resume. */
+	toolTimeoutMs?: number;
 	maxSubagentDepth: number;
 	usageBudget?: UsageBudgetConfig;
 	maxOutput?: MaxOutputConfig;

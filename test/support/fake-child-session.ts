@@ -47,6 +47,8 @@ export interface FakeChildResponse {
 	/** Rejects the session creation itself (a startup failure). */
 	createError?: string;
 	hangUntilAbort?: boolean;
+	/** `steer()` never settles, so the parent gets no acknowledgment and starts steering recovery. */
+	stallSteer?: boolean;
 	/** After draining a post-final steer/follow-up into pending (hasQueuedMessages false), delay before `turn_start`. */
 	queuedMessageTurnStartDelayMs?: number;
 	/** Assistant text emitted for that delayed queued-message turn. */
@@ -224,6 +226,7 @@ export function createFakeChildSessions(queueDir: () => string): FakeChildSessio
 			const queued: Array<{ text: string; mode: "steer" | "followUp" }> = [];
 			const queuedWaiters: Array<() => void> = [];
 			let boundaryOpen = false;
+			let stallSteer = false;
 			const model = reportedModel(launch.model);
 			let abortResolve: (() => void) | undefined;
 			const abortedPromise = new Promise<void>((resolve) => { abortResolve = resolve; });
@@ -464,6 +467,7 @@ export function createFakeChildSessions(queueDir: () => string): FakeChildSessio
 					const systemPrompt = launch.systemPrompt ?? launch.appendSystemPrompt ?? "";
 					const args = fakeChildArgs(launch, text);
 					const response = claimNextResponse(queueDir(), `${args.join("\n")}\n${systemPrompt}`);
+					stallSteer = response.stallSteer === true;
 					const dir = queueDir();
 					fs.mkdirSync(dir, { recursive: true });
 					const callPath = path.join(dir, `call-${Date.now()}-${process.pid}-${Math.random().toString(16).slice(2)}.json`);
@@ -506,6 +510,7 @@ export function createFakeChildSessions(queueDir: () => string): FakeChildSessio
 					}
 				},
 				async steer(text) {
+					if (stallSteer) return new Promise<void>(() => {});
 					enqueue(text, "steer");
 				},
 				async followUp(text) {

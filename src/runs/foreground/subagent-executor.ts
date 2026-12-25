@@ -2409,6 +2409,8 @@ async function resumeAsyncRun(input: {
 			maxSubagentDepth: resolveCurrentMaxSubagentDepth(input.deps.config.maxSubagentDepth, input.deps.childRuntime),
 			...worktreeSetupConfig,
 			configTimeoutMs: resolveConfigDefaultTimeoutMs(input.deps.config.timeoutMs),
+			...(input.params.toolTimeoutMs !== undefined ? { callToolTimeoutMs: input.params.toolTimeoutMs } : {}),
+			configToolTimeoutMs: input.deps.config.toolTimeoutMs,
 			worktreeBaseDir: input.deps.config.worktreeBaseDir,
 			baseRef: input.params.baseRef ?? target.recoveryDescriptor?.baseRef,
 			...(recoveryDescriptor?.requiredExtensions ? { requiredExtensions: recoveryDescriptor.requiredExtensions } : {}),
@@ -2482,6 +2484,7 @@ async function resumeAsyncRun(input: {
 	}
 	const resumeTimeout = resolveResumeTimeout(input.params, recoveryAgentConfig.defaultTimeoutMs, input);
 	if (resumeTimeout.error) return managementError(resumeTimeout.error);
+	const toolTimeoutMs = input.params.toolTimeoutMs ?? recoveryDescriptor?.toolTimeoutMs;
 	// A finished pane-placed child's pane may still be open, its Pi holding the transcript this resume restores; so may
 	// the pane of an earlier resume of it, recorded under that run. Close every open pane of this run or writing this
 	// transcript first, so two Pis never write one session file; refuse while one cannot be closed or the journal is unreadable.
@@ -2647,7 +2650,8 @@ async function resumeAsyncRun(input: {
 		...(resumeSkills !== undefined ? { skills: resumeSkills === false ? [] : resumeSkills } : recoveryDescriptor?.skills ? { skills: [...recoveryDescriptor.skills] } : {}),
 		...(acceptance !== undefined ? { acceptance } : {}),
 		...(resumeTimeout.timeoutMs !== undefined ? { timeoutMs: resumeTimeout.timeoutMs } : {}),
-		...(input.params.toolTimeoutMs !== undefined ? { toolTimeoutMs: input.params.toolTimeoutMs } : {}),
+		...(toolTimeoutMs !== undefined ? { toolTimeoutMs } : {}),
+		configToolTimeoutMs: input.deps.config.toolTimeoutMs,
 		...(input.absoluteDeadlineAt !== undefined ? { absoluteDeadlineAt: input.absoluteDeadlineAt } : {}),
 		...(input.params.toolBudget !== undefined ? { toolBudget: input.params.toolBudget } : {}),
 		...(resumeUsageBudget.budget ?? recoveryDescriptor?.usageBudget ? { usageBudget: resumeUsageBudget.budget ?? recoveryDescriptor?.usageBudget } : {}),
