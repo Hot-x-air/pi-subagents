@@ -96,6 +96,7 @@ import {
 import { showUpgradeNotice } from "./upgrade-notice.ts";
 import { registerSubagentLaunchTool } from "./subagent-launch-tool.ts";
 import { registerRareTools } from "./rare-tools.ts";
+import { registerCouncilPrefetchTool } from "./council-prefetch-tool.ts";
 import { registerFronts, type FrontDeps } from "./typed-tools.ts";
 import { coreFronts, forkedReviewer, launchFacts, scriptOnlyLoadout, type LaunchedAgent, type LaunchFacts } from "./core-tools.ts";
 import { isSubagentToolName } from "../shared/tool-call.ts";
@@ -795,6 +796,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		facts: (tool, request, result, ctx) => tool === "subagent" ? launchFacts(result, launchFactsFor(request, result, ctx)) : [],
 	});
 	registerRareTools(pi, toolDeps, disabledFeatures);
+	registerCouncilPrefetchTool(pi);
 	// Declared with the same definition children use, so a fork's tool list equals this session's.
 	registerPinnedTool(pi, topLevelSupervisorTool());
 	registerSubagentLaunchTool(pi);
