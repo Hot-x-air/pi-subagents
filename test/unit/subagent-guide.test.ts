@@ -39,6 +39,16 @@ describe("subagent guide", () => {
 		assert.match(guide, /## Protocol[\s\S]*pass1OutputSchema[\s\S]*pass2OutputSchema/);
 	});
 
+	it("documents evidence prefetch in the council protocol", () => {
+		const guide = readSubagentGuide("council");
+
+		assert.match(guide, /Evidence prefetch for bounded named lookups/);
+		assert.match(guide, /subagent_prefetch/);
+		assert.match(guide, /status "ok"/);
+		assert.match(guide, /ambiguous/);
+		assert.match(guide, /Before Pass 2/);
+	});
+
 	it("documents external CLI runner limits in packaged guide topics", () => {
 		assert.match(readSubagentGuide("tool-reference/external-cli-agent-profiles"), /External CLI agent profiles[\s\S]*native Pi child options[\s\S]*model override[\s\S]*native Pi tools/);
 		assert.match(readSubagentGuide("agents/advisory-runner-data-boundary"), /External CLI agents use their own runner contract[\s\S]*native Pi child options/);
