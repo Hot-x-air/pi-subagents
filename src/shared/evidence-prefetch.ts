@@ -25,8 +25,9 @@ export type EvidencePacket = {
 export type EvidenceCache = Map<string, EvidencePacket>;
 
 export const MAX_EVIDENCE_BYTES = 256 * 1024;
-export const MAX_EXCERPT_LINES = 8;
-const CONTEXT_LINES = 2;
+export const MAX_EXCERPT_LINES = 16;
+const BEFORE_LINES = 2;
+const AFTER_LINES = 12;
 
 export type PrefetchEvidenceOptions = {
 	root: string;
@@ -48,8 +49,8 @@ function extractExcerpt(text: string, term: string): string {
 	const lines = text.split(/\r?\n/);
 	const matchIndex = lines.findIndex((line) => line.includes(term));
 	if (matchIndex < 0) return "";
-	const start = Math.max(0, matchIndex - CONTEXT_LINES);
-	const end = Math.min(lines.length - 1, matchIndex + CONTEXT_LINES);
+	const start = Math.max(0, matchIndex - BEFORE_LINES);
+	const end = Math.min(lines.length - 1, matchIndex + AFTER_LINES);
 	const excerptLines: string[] = [];
 	for (let i = start; i <= end && excerptLines.length < MAX_EXCERPT_LINES; i++) {
 		excerptLines.push(`${i + 1}: ${lines[i] ?? ""}`);

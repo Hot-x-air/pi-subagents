@@ -176,4 +176,37 @@ describe("prefetchEvidence", () => {
 			removeTempDir(root);
 		}
 	});
+
+	it("the excerpt includes a value several lines below its key", async () => {
+		const root = createTempDir("pi-evidence-prefetch-");
+		// A structured file whose value sits six lines below the term match, as test.yml's
+		// native-nested-wait job puts timeout-minutes after the strategy and runs-on keys.
+		const text =
+			"  native-nested-wait:\n" +
+			"    strategy:\n" +
+			"      matrix:\n" +
+			"        os: [ubuntu-latest, windows-latest]\n" +
+			"      fail-fast: false\n" +
+			"    runs-on: x\n" +
+			"    timeout-minutes: 10\n" +
+			"    steps:\n" +
+			"      - uses: y\n";
+		fs.writeFileSync(path.join(root, "test.yml"), text);
+		try {
+			const packets = await prefetchEvidence({
+				root,
+				now,
+				lookups: [{ key: "fact9", source: "test.yml", term: "native-nested-wait" }],
+			});
+			const packet = packets[0];
+			assert.ok(packet);
+			assert.equal(packet.status, "ok");
+			assert.equal(packet.sha256, sha256Of(text));
+			assert.match(packet.excerpt, /timeout-minutes: 10/);
+			const lines = packet.excerpt.split("\n");
+			assert.ok(lines.length <= MAX_EXCERPT_LINES);
+		} finally {
+			removeTempDir(root);
+		}
+	});
 });
