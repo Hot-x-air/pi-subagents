@@ -13,7 +13,7 @@ const parameters = Type.Object({
 		Type.Object({
 			key: Type.String(),
 			source: Type.String(),
-			term: Type.String(),
+			term: Type.String({ minLength: 1 }),
 		}, { additionalProperties: false }),
 		{ minItems: 1, maxItems: 8 },
 	),

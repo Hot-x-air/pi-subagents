@@ -247,4 +247,51 @@ describe("prefetchEvidence", () => {
 			removeTempDir(root);
 		}
 	});
+
+	it("empty term is not-found", async () => {
+		const { root } = makeRoot();
+		try {
+			const packets = await prefetchEvidence({
+				root,
+				now,
+				lookups: [{ key: "empty", source: "package.json", term: "" }],
+			});
+			assert.equal(packets[0]?.status, "not-found");
+			assert.equal(packets[0]?.excerpt, "");
+		} finally {
+			removeTempDir(root);
+		}
+	});
+
+	it("a trailing newline does not add a numbered line past the file", async () => {
+		const root = createTempDir("pi-evidence-prefetch-");
+		fs.writeFileSync(path.join(root, "test.txt"), "first\nlast\n");
+		try {
+			const packets = await prefetchEvidence({
+				root,
+				now,
+				lookups: [{ key: "eof", source: "test.txt", term: "last" }],
+			});
+			assert.equal(packets[0]?.status, "ok");
+			assert.equal(packets[0]?.excerpt, "1: first\n2: last");
+		} finally {
+			removeTempDir(root);
+		}
+	});
+
+	it("accepts in-root file names beginning with two dots", async () => {
+		const root = createTempDir("pi-evidence-prefetch-");
+		fs.writeFileSync(path.join(root, "..notes"), "needle here\n");
+		try {
+			const packets = await prefetchEvidence({
+				root,
+				now,
+				lookups: [{ key: "dots", source: "..notes", term: "needle" }],
+			});
+			assert.equal(packets[0]?.status, "ok");
+			assert.match(packets[0]?.excerpt ?? "", /needle here/);
+		} finally {
+			removeTempDir(root);
+		}
+	});
 });

@@ -121,6 +121,7 @@ describe("subagent_prefetch tool", () => {
 		assert.equal(Value.Check(schema, { lookups: [lookup] }), true);
 		assert.equal(Value.Check(schema, { lookups: [] }), false);
 		assert.equal(Value.Check(schema, { lookups: [lookup], extra: true }), false);
+		assert.equal(Value.Check(schema, { lookups: [{ ...lookup, term: "" }] }), false);
 		assert.equal(Value.Check(schema, { lookups: [{ ...lookup, extra: true }] }), false);
 		assert.equal(Value.Check(schema, { lookups: [{ key: "pkg", source: "package.json" }] }), false);
 		assert.equal(Value.Check(schema, { lookups: Array.from({ length: 9 }, (_, index) => ({ ...lookup, key: `k${index}` })) }), false);
