@@ -25,9 +25,9 @@ export type EvidencePacket = {
 export type EvidenceCache = Map<string, EvidencePacket>;
 
 export const MAX_EVIDENCE_BYTES = 256 * 1024;
-export const MAX_EXCERPT_LINES = 16;
+export const MAX_EXCERPT_LINES = 9;
 const BEFORE_LINES = 2;
-const AFTER_LINES = 12;
+const AFTER_LINES = 6;
 
 export type PrefetchEvidenceOptions = {
 	root: string;

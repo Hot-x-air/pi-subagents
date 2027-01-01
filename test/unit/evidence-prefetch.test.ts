@@ -209,4 +209,42 @@ describe("prefetchEvidence", () => {
 			removeTempDir(root);
 		}
 	});
+
+	it("keeps the excerpt to nine lines so trailing context does not bloat the packet", async () => {
+		const root = createTempDir("pi-evidence-prefetch-");
+		const text = [
+			"# context line one",
+			"# context line two",
+			"  native-nested-wait:",
+			"    strategy:",
+			"      matrix:",
+			"        os: [ubuntu-latest, windows-latest]",
+			"      fail-fast: false",
+			"    runs-on: x",
+			"    timeout-minutes: 10",
+			"    steps:",
+			"      - uses: actions/checkout@v5",
+			"      - uses: actions/setup-node@v5",
+			"        with:",
+			"          node-version: 24",
+			"      - run: npm ci --ignore-scripts",
+			"      - name: Install native Pi SDK",
+			"        run: npm install --prefix /tmp/native-host",
+			"      - name: Next step",
+		].join("\n");
+		fs.writeFileSync(path.join(root, "test.yml"), text);
+		try {
+			const packets = await prefetchEvidence({
+				root,
+				now,
+				lookups: [{ key: "fact", source: "test.yml", term: "native-nested-wait" }],
+			});
+			const packet = packets[0];
+			assert.ok(packet);
+			assert.match(packet.excerpt, /timeout-minutes: 10/);
+			assert.equal(packet.excerpt.split("\n").length, 9);
+		} finally {
+			removeTempDir(root);
+		}
+	});
 });
