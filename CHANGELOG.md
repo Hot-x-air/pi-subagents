@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Council can prefetch bounded named lookups with the deferred `subagent_prefetch` tool: the supervisor activates it through tool search, includes only packets with status "ok" in the brief and advisor tasks, and falls back to advisors' existing read-only tools for ambiguous, unreadable, not-found or missing packets. The tool stays undeclared until tool search loads it.
+
 ### Fixed
 
 - A resumed run lost its tool limit: steering recovery and `subagent_resume` dropped the `toolTimeoutMs` of the launch call, and every resume dropped the one in the subagent config, so a hung `bash` call could hold the run until its deadline. The call's value is now saved with the run and the config is read again on resume.
